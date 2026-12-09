@@ -1,0 +1,32 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local databases (never commit data)
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+
+# Environment files (may hold secrets)
+.env
+.env.*
+
+# Flutter / Dart
+flutter_client/.dart_tool/
+flutter_client/build/
+flutter_client/.flutter-plugins
+flutter_client/.flutter-plugins-dependencies
+flutter_client/android/.gradle/
+flutter_client/ios/Pods/
+flutter_client/ephemeral/
+.flutter-plugins
+*.iml
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
