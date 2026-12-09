@@ -123,3 +123,75 @@ class EngineRunResult(BaseModel):
     anomalies_found: int
     baselines_updated: int
     events_scanned: int
+    proposals_created: int = 0
+
+
+class ProposalOut(BaseModel):
+    """One proposed containment action and its current decision state."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    anomaly_id: int
+    action_type: str
+    target: str
+    description: str
+    risk_level: str
+    status: str
+    decided_by: str | None
+    decided_at: datetime | None
+    note: str | None
+    created_at: datetime
+
+
+class ProposalAuditOut(BaseModel):
+    """One immutable row from the proposal audit trail."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    proposal_id: int
+    from_status: str | None
+    to_status: str
+    actor: str
+    note: str | None
+    created_at: datetime
+
+
+class ProposalDetailOut(BaseModel):
+    """A proposal plus its full audit trail, oldest first."""
+
+    proposal: ProposalOut
+    audit: list[ProposalAuditOut] = Field(default_factory=list)
+
+
+class ApproveIn(BaseModel):
+    """Optional analyst note for an approval."""
+
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class RejectIn(BaseModel):
+    """A rejection must say why."""
+
+    note: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("note")
+    @classmethod
+    def note_must_not_be_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("A rejection note is required.")
+        return cleaned
+
+
+class BulkApproveIn(BaseModel):
+    """Approve several pending proposals in one atomic operation."""
+
+    proposal_ids: list[int] = Field(min_length=1)
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class BulkApproveOut(BaseModel):
+    approved: int
+    proposal_ids: list[int]

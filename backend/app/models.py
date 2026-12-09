@@ -7,6 +7,8 @@ Tables:
   security_events   - normalized event log (the source of truth)
   behaviour_baselines - learned normal activity per entity and metric
   anomalies         - scored deviations with reason and evidence
+  proposed_actions  - containment actions waiting for an analyst decision
+  proposal_audit    - immutable log of every proposal state change
 """
 
 from datetime import datetime, timezone
@@ -169,3 +171,49 @@ class Anomaly(Base):
     detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     status: Mapped[str] = mapped_column(String(16), default="open")
     engine_run_id: Mapped[str | None] = mapped_column(String(64), index=True)
+
+
+class ProposedAction(Base):
+    """One containment action suggested for an anomaly.
+
+    Proposals are created by the engine and stay ``pending`` until an analyst
+    approves or rejects them. One anomaly can have more than one proposal.
+    ``dedupe_key`` makes proposal generation repeatable: a second engine run
+    finds the existing row instead of making a duplicate.
+    """
+
+    __tablename__ = "proposed_actions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    dedupe_key: Mapped[str] = mapped_column(String(512), unique=True, index=True)
+    anomaly_id: Mapped[int] = mapped_column(ForeignKey("anomalies.id"), index=True)
+    action_type: Mapped[str] = mapped_column(String(64), index=True)
+    target: Mapped[str] = mapped_column(String(256), index=True)
+    description: Mapped[str] = mapped_column(Text)
+    risk_level: Mapped[str] = mapped_column(String(16), index=True)  # low/medium/high/critical
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    decided_by: Mapped[str | None] = mapped_column(String(128))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+    __table_args__ = (Index("ix_proposed_actions_status_created", "status", "created_at"),)
+
+
+class ProposalAudit(Base):
+    """Immutable audit row for one proposal state change.
+
+    Rows are only inserted. No API path updates or deletes them. The one
+    exception is cleanup of proposals whose anomaly no longer exists after a
+    rescan; those rows belong to a deleted proposal.
+    """
+
+    __tablename__ = "proposal_audit"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    proposal_id: Mapped[int] = mapped_column(ForeignKey("proposed_actions.id"), index=True)
+    from_status: Mapped[str | None] = mapped_column(String(16))
+    to_status: Mapped[str] = mapped_column(String(16))
+    actor: Mapped[str] = mapped_column(String(128), default="analyst")
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
