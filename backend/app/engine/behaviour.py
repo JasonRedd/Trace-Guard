@@ -23,11 +23,12 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import Anomaly, NetworkFlow, SecurityEvent, utcnow
 from .baseline import LOGIN_EVENT_TYPES, PROCESS_EVENT_TYPES, BaselineResult, compute_baselines
+from .proposals import sync_proposals
 from .scoring import (
     circular_hour_distance,
     clamp,
@@ -402,13 +403,14 @@ def run_engine(db: Session) -> dict:
         row.status = "open"
         row.engine_run_id = run_id
 
-    # Flush the updates first. Without it the bulk delete below would remove
-    # rows while their changes are still pending, and the commit would fail.
+    # Flush the updates first. Without it the cleanup below would remove rows
+    # while their changes are still pending, and the commit would fail.
     db.flush()
 
     # Remove findings that no longer match the data (for example after a
-    # re-seed). Acknowledged rows also go; Milestone 1 rebuilds each run.
-    db.execute(delete(Anomaly).where(Anomaly.engine_run_id != run_id))
+    # re-seed), then create the missing pending proposals. An existing
+    # proposal keeps its decision, so an approval is never lost on a rescan.
+    proposals_created = sync_proposals(db, run_id)
     db.commit()
 
     return {
@@ -416,4 +418,5 @@ def run_engine(db: Session) -> dict:
         "anomalies_found": len(candidates),
         "baselines_updated": len(baseline_result.rows),
         "events_scanned": len(events),
+        "proposals_created": proposals_created,
     }
