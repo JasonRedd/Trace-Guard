@@ -32,6 +32,8 @@ from .models import (
     Asset,
     BehaviourBaseline,
     NetworkFlow,
+    ProposalAudit,
+    ProposedAction,
     SecurityEvent,
     User,
 )
@@ -264,6 +266,8 @@ def build_demo_events() -> list[EventIn]:
 def reset_database(db: Session) -> None:
     """Delete all rows, in foreign-key-safe order."""
     for model in (
+        ProposalAudit,
+        ProposedAction,
         Anomaly,
         BehaviourBaseline,
         NetworkFlow,
