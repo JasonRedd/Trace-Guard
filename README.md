@@ -4,13 +4,15 @@ TRACEGUARD is a cybersecurity intelligence and threat-investigation platform.
 It collects normalized security events, learns what is normal for each entity,
 and flags activity that deviates from that normal.
 
-**Milestone 1 of 5: Foundation + Behaviour Intelligence.**
-This milestone detects and explains. It has no blocking or containment actions.
+**Milestone 2 of 5: Approval Queue (human-in-the-loop).**
+Milestone 1 detects and explains. Milestone 2 adds proposed containment
+actions, analyst decisions and an immutable audit trail. Nothing is contained
+automatically: an analyst must approve or reject every proposal.
 
 Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
 **V. Murari** (UID 111724016044).
 
-## What Milestone 1 includes
+## What the project includes (Milestones 1 and 2)
 
 - Event ingest API that accepts one event or a list of normalized JSON events.
 - PostgreSQL storage for assets, users, network flows, security events,
@@ -18,7 +20,12 @@ Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
 - Behaviour Intelligence engine for three entity types: user, process and
   network flow.
 - Anomaly API with the score, the reason and the evidence behind each flag.
-- Flutter client with an anomaly list screen and an anomaly detail screen.
+- Rule-based proposal generator: every flagged anomaly gets one or more
+  pending containment actions (no LLM, no external call).
+- Approval API with list, detail, approve, reject, bulk approve and an
+  immutable audit trail.
+- Flutter client with an anomaly list, an anomaly detail screen, an approval
+  queue and a proposal audit trail view.
 - Demo seed data so the app is never empty.
 
 ## Folder layout
@@ -41,10 +48,12 @@ Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
 │   │   ├── engine/
 │   │   │   ├── baseline.py   learns median/MAD per entity and metric
 │   │   │   ├── scoring.py    robust z-score, severity, helpers
-│   │   │   └── behaviour.py  detection rules and engine run
+│   │   │   ├── behaviour.py  detection rules and engine run
+│   │   │   └── proposals.py  rule-based containment proposal generator
 │   │   └── api/
-│   │       └── anomalies.py  GET /api/anomalies and detail endpoint
-│   └── tests/                19 pytest tests (ingest, engine, API)
+│   │       ├── anomalies.py  GET /api/anomalies and detail endpoint
+│   │       └── proposals.py  approval queue, decisions and audit trail
+│   └── tests/                35 pytest tests (ingest, engine, API, approvals)
 └── flutter_client/
     ├── pubspec.yaml
     ├── web/index.html
@@ -54,8 +63,11 @@ Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
         ├── models.dart
         ├── ui.dart
         └── screens/
+            ├── home_shell.dart            anomaly and approval tabs
             ├── anomaly_list_screen.dart
-            └── anomaly_detail_screen.dart
+            ├── anomaly_detail_screen.dart
+            ├── approval_queue_screen.dart
+            └── proposal_detail_screen.dart
 ```
 
 ## Requirements
@@ -138,8 +150,10 @@ HTTP calls with curl.
 
 ## Demo data and demo login
 
-There is **no login in Milestone 1** (no API authentication yet), so there are
-no credentials. The client opens the anomaly list directly.
+There is **no login yet** (no API authentication), so there are no
+credentials. The client opens the anomaly list directly. Decide on a proposal
+with the approval queue; the API takes the analyst name from the `X-Analyst`
+header. The Flutter client sends `analyst` as its label.
 
 The seed creates three demo users and their workstations:
 
@@ -152,16 +166,25 @@ The seed creates three demo users and their workstations:
 It also creates `srv-01` (10.0.0.10) and seven days of normal activity, then
 injects four attack-like events: an off-hours login by alice, a rare process
 (`mimikatz.exe`) by bob, and two large uploads (carol 850 MB, alice 450 MB).
+The seed runs the engine, so the four anomalies and their pending proposals
+exist after the first start.
 
 ## API endpoints
 
-| Method | Path                  | Purpose                                  |
-|--------|-----------------------|------------------------------------------|
-| POST   | `/api/ingest`         | Store one event or a list of events      |
-| POST   | `/api/engine/run`     | Rebuild baselines and rescan all events  |
-| GET    | `/api/anomalies`      | List anomalies (filters, highest score first) |
-| GET    | `/api/anomalies/{id}` | One anomaly with evidence and source event |
-| GET    | `/api/health`         | Service health                           |
+| Method | Path                              | Purpose                                    |
+|--------|-----------------------------------|--------------------------------------------|
+| POST   | `/api/ingest`                     | Store one event or a list of events        |
+| POST   | `/api/engine/run`                 | Rebuild baselines, rescan events and sync proposals |
+| GET    | `/api/anomalies`                  | List anomalies (filters, highest score first) |
+| GET    | `/api/anomalies/{id}`             | One anomaly with evidence and source event |
+| GET    | `/api/proposals`                  | List proposals (default: pending queue)    |
+| GET    | `/api/proposals/{id}`             | One proposal with its audit trail          |
+| GET    | `/api/proposals/{id}/audit`       | Audit trail of one proposal                |
+| POST   | `/api/proposals/{id}/approve`     | Approve one pending proposal               |
+| POST   | `/api/proposals/{id}/reject`      | Reject one pending proposal (note required) |
+| POST   | `/api/proposals/bulk-approve`     | Approve several pending proposals atomically |
+| GET    | `/api/audit/recent`               | Recent activity across all proposals       |
+| GET    | `/api/health`                     | Service health                             |
 
 List filters: `severity`, `entity_type`, `anomaly_type`, `status`, `limit`,
 `offset`. Severity values: `low`, `medium`, `high`, `critical`.
@@ -202,6 +225,81 @@ curl http://localhost:8000/api/anomalies/1
 The detail response contains the anomaly, its `evidence` object (observed
 value, baseline, z-score, sample count, related event ids) and the source
 `event`.
+
+## The approval flow
+
+**There is no authentication yet.** The analyst identity is a plain request
+header, `X-Analyst`. It defaults to `analyst` if the header is missing. The
+header is only a label: any client can send any value. Real authentication
+comes in a later milestone. Do not treat the header as a security control.
+
+The flow is:
+
+1. **The engine proposes.** At the end of every engine run, a fixed rule set
+   reads each anomaly and creates pending proposals. Examples:
+
+   | Anomaly type                | Proposed actions                         |
+   |-----------------------------|------------------------------------------|
+   | `off_hours_login`           | disable user; password reset if critical |
+   | `unusual_process_execution` | kill process; isolate host               |
+   | `abnormal_data_transfer`    | block destination; isolate source host   |
+   | `unusual_activity_volume`   | suspend user pending review              |
+
+2. **The analyst decides.** A pending proposal can be approved or rejected.
+   A rejection needs a note. The decision records the actor and the time.
+3. **The audit trail grows.** Every state change appends one immutable row:
+   proposal id, from status, to status, actor, note and timestamp. Creation
+   writes the first row (`new -> pending`, actor `engine`).
+4. **Nothing is executed.** Approving records intent. A later milestone will
+   carry out approved actions and move them to `executed`.
+
+A proposal can be decided only once. The decision uses a conditional database
+update (`WHERE status = 'pending'`), so two analysts who click at the same time
+cannot both win. The second request gets HTTP **409** with a clear message,
+and no extra audit row is written. Bulk approve is all-or-nothing: if any id is
+missing or already decided, no proposal changes.
+
+Rescanning is safe. A repeat engine run finds existing proposals by a stable
+dedupe key, so it does not duplicate them and does not reset a decision. If a
+rescan removes an anomaly, its proposals and audit rows are removed with it.
+
+### Approve a proposal with curl
+
+```bash
+# 1. See the pending queue
+curl 'http://localhost:8000/api/proposals?status=pending'
+
+# 2. Approve proposal 1 as analyst "jaisun"
+curl -X POST http://localhost:8000/api/proposals/1/approve \
+  -H 'Content-Type: application/json' \
+  -H 'X-Analyst: jaisun' \
+  -d '{"note": "Confirmed with the user."}'
+
+# 3. Check the audit trail
+curl http://localhost:8000/api/proposals/1/audit
+curl 'http://localhost:8000/api/audit/recent?limit=20'
+```
+
+Reject needs a note:
+
+```bash
+curl -X POST http://localhost:8000/api/proposals/2/reject \
+  -H 'Content-Type: application/json' \
+  -H 'X-Analyst: murari' \
+  -d '{"note": "Known test account. No action needed."}'
+```
+
+Bulk approve:
+
+```bash
+curl -X POST http://localhost:8000/api/proposals/bulk-approve \
+  -H 'Content-Type: application/json' \
+  -H 'X-Analyst: jaisun' \
+  -d '{"proposal_ids": [1, 2, 3], "note": "Approved as a batch."}'
+```
+
+Proposal list filters: `status` (`pending`, `approved`, `rejected`, `executed`
+or `all`; default `pending`), `anomaly_id`, `limit` and `offset`.
 
 ## How the Behaviour Intelligence scoring works
 
@@ -261,7 +359,10 @@ python3 -m venv .venv
 The tests use SQLite, so they do not need Postgres or Docker. They cover:
 ingest and entity creation, network flow storage, baseline storage, all three
 main anomaly rules, reason/evidence content, repeat-run idempotency, API
-filters, detail responses and 404 handling.
+filters, detail responses and 404 handling. The approval tests cover the
+proposal rules, proposal creation by the engine, repeat-run safety, approve,
+reject (note required), a second decision returning 409, atomic bulk approve
+and the audit rows written for creation and each decision.
 
 ## Run the Flutter client
 
@@ -273,12 +374,19 @@ flutter run -d chrome --dart-define=API_BASE_URL=http://localhost:8000
 ```
 
 The base URL defaults to `http://localhost:8000`, so the `--dart-define` flag
-is optional for local work. The client has two screens:
+is optional for local work. The client has two tabs and four screens:
 
-1. **Anomaly list**: severity filter chips, pull-to-refresh, a "rescore"
+1. **Anomaly list** (tab): severity filter chips, pull-to-refresh, a "rescore"
    button, score and reason for each anomaly.
 2. **Anomaly detail**: severity, score, full reason, evidence table and the
    source event.
+3. **Approval queue** (tab): pending proposals with risk, target, description
+   and the anomaly it came from. Each card has **Approve** and **Reject**.
+   Reject asks for a note. A refused or stale decision shows the API message.
+4. **Proposal detail**: the action, the decision state and the audit trail.
+
+There is no login screen. The client sends the label `analyst` in the
+`X-Analyst` header on decisions.
 
 ## Configuration
 
@@ -289,8 +397,10 @@ is optional for local work. The client has two screens:
 
 ## Limitations and next milestones
 
-- No authentication or authorization yet.
-- No blocking, isolation or other response actions. Detection only.
+- No authentication or authorization yet. `X-Analyst` is an unverified label.
+- Approved proposals are not executed yet. The `executed` status exists for the
+  next milestone, which will carry out approved actions.
+- No blocking, isolation or other automatic response. An analyst must decide.
 - The engine rescans all events on each run; no incremental or streaming mode.
 - Tables are created with `create_all`; migrations come later.
 - CORS is open for local development.
