@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
 from .api.anomalies import router as anomalies_router
+from .api.proposals import router as proposals_router
 from .config import APP_NAME, APP_VERSION
 from .database import Base, engine, get_db
 from .engine import run_engine
@@ -33,7 +34,8 @@ app = FastAPI(
     version=APP_VERSION,
     description=(
         "Milestone 1: ingest, storage, Behaviour Intelligence scoring and "
-        "anomaly review. Detection only - no automatic blocking."
+        "anomaly review. Milestone 2: human-in-the-loop approval queue. "
+        "Nothing is contained automatically."
     ),
     lifespan=lifespan,
 )
@@ -48,6 +50,7 @@ app.add_middleware(
 
 app.include_router(ingest_router)
 app.include_router(anomalies_router)
+app.include_router(proposals_router)
 
 
 @app.get("/", tags=["meta"])
@@ -58,6 +61,8 @@ def root() -> dict:
         "version": APP_VERSION,
         "docs": "/docs",
         "anomalies": "/api/anomalies",
+        "proposals": "/api/proposals?status=pending",
+        "audit_recent": "/api/audit/recent",
         "ingest": "POST /api/ingest",
         "engine_run": "POST /api/engine/run",
     }
