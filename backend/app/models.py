@@ -1,0 +1,171 @@
+"""ORM models for TRACEGUARD.
+
+Tables:
+  assets            - hosts / endpoints seen in the environment
+  users             - human accounts
+  network_flows     - one row per observed network transfer
+  security_events   - normalized event log (the source of truth)
+  behaviour_baselines - learned normal activity per entity and metric
+  anomalies         - scored deviations with reason and evidence
+"""
+
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    JSON,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .database import Base
+
+
+def utcnow() -> datetime:
+    """Timezone-aware UTC timestamp."""
+    return datetime.now(timezone.utc)
+
+
+class Asset(Base):
+    """A host or endpoint (workstation, server, laptop)."""
+
+    __tablename__ = "assets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    hostname: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    ip_address: Mapped[str | None] = mapped_column(String(64), index=True)
+    os: Mapped[str | None] = mapped_column(String(64))
+    department: Mapped[str | None] = mapped_column(String(64))
+    criticality: Mapped[int] = mapped_column(Integer, default=3)  # 1 low .. 5 high
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    flows: Mapped[list["NetworkFlow"]] = relationship(back_populates="asset")
+
+
+class User(Base):
+    """A human account that generates activity."""
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    username: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    display_name: Mapped[str | None] = mapped_column(String(128))
+    department: Mapped[str | None] = mapped_column(String(64))
+    role: Mapped[str | None] = mapped_column(String(64))
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    flows: Mapped[list["NetworkFlow"]] = relationship(back_populates="user")
+
+
+class SecurityEvent(Base):
+    """A normalized security event received through the ingest endpoint.
+
+    Every raw payload is kept in ``raw`` so an analyst can audit what the
+    engine scored.
+    """
+
+    __tablename__ = "security_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    event_type: Mapped[str] = mapped_column(String(64), index=True)
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    source: Mapped[str] = mapped_column(String(64), default="unknown")
+    username: Mapped[str | None] = mapped_column(String(128), index=True)
+    hostname: Mapped[str | None] = mapped_column(String(128), index=True)
+    src_ip: Mapped[str | None] = mapped_column(String(64))
+    dst_ip: Mapped[str | None] = mapped_column(String(64))
+    process_name: Mapped[str | None] = mapped_column(String(128), index=True)
+    command_line: Mapped[str | None] = mapped_column(Text)
+    bytes_out: Mapped[int] = mapped_column(Integer, default=0)
+    bytes_in: Mapped[int] = mapped_column(Integer, default=0)
+    raw: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    __table_args__ = (Index("ix_security_events_type_time", "event_type", "timestamp"),)
+
+
+class NetworkFlow(Base):
+    """A network transfer extracted from an event.
+
+    The Behaviour Intelligence engine computes a bytes baseline per
+    source/destination pair from this table.
+    """
+
+    __tablename__ = "network_flows"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    event_id: Mapped[int | None] = mapped_column(ForeignKey("security_events.id"))
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    src_ip: Mapped[str] = mapped_column(String(64), index=True)
+    dst_ip: Mapped[str] = mapped_column(String(64), index=True)
+    dst_port: Mapped[int | None] = mapped_column(Integer)
+    protocol: Mapped[str] = mapped_column(String(16), default="TCP")
+    bytes_out: Mapped[int] = mapped_column(Integer, default=0)
+    bytes_in: Mapped[int] = mapped_column(Integer, default=0)
+    total_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    asset_id: Mapped[int | None] = mapped_column(ForeignKey("assets.id"))
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+    asset: Mapped[Asset | None] = relationship(back_populates="flows")
+    user: Mapped[User | None] = relationship(back_populates="flows")
+
+
+class BehaviourBaseline(Base):
+    """Learned normal value for one metric of one entity.
+
+    ``median`` and ``mad`` (median absolute deviation) are used for robust
+    scoring. ``mean`` and ``std_dev`` are stored for the student report.
+    """
+
+    __tablename__ = "behaviour_baselines"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    entity_type: Mapped[str] = mapped_column(String(32), index=True)  # user / process / network_flow
+    entity_key: Mapped[str] = mapped_column(String(256), index=True)
+    metric: Mapped[str] = mapped_column(String(64))  # login_hour, events_per_hour, ...
+    sample_count: Mapped[int] = mapped_column(Integer, default=0)
+    median: Mapped[float] = mapped_column(Float, default=0)
+    mad: Mapped[float] = mapped_column(Float, default=0)
+    mean: Mapped[float] = mapped_column(Float, default=0)
+    std_dev: Mapped[float] = mapped_column(Float, default=0)
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("entity_type", "entity_key", "metric", name="uq_baseline_entity_metric"),
+    )
+
+
+class Anomaly(Base):
+    """A scored deviation that an analyst can review.
+
+    ``evidence`` holds the numbers behind the score (observed value, baseline,
+    z-score, sample size, related event IDs). Nothing in this table triggers an
+    automatic action.
+    """
+
+    __tablename__ = "anomalies"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    dedupe_key: Mapped[str] = mapped_column(String(256), unique=True, index=True)
+    entity_type: Mapped[str] = mapped_column(String(32), index=True)
+    entity_key: Mapped[str] = mapped_column(String(256), index=True)
+    anomaly_type: Mapped[str] = mapped_column(String(64), index=True)
+    severity: Mapped[str] = mapped_column(String(16), index=True)  # low/medium/high/critical
+    score: Mapped[float] = mapped_column(Float, default=0)  # 0..100
+    reason: Mapped[str] = mapped_column(Text)
+    evidence: Mapped[dict] = mapped_column(JSON, default=dict)
+    event_id: Mapped[int | None] = mapped_column(ForeignKey("security_events.id"))
+    window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    window_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    status: Mapped[str] = mapped_column(String(16), default="open")
+    engine_run_id: Mapped[str | None] = mapped_column(String(64), index=True)
