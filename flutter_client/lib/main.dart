@@ -1,13 +1,14 @@
-/// TRACEGUARD Flutter client, Milestone 1.
+/// TRACEGUARD Flutter client, Milestone 2.
 ///
-/// Two screens: the anomaly list and the anomaly detail with evidence.
-/// Detection only - there are no block or contain buttons.
+/// Tabs for the anomaly list and the approval queue. The queue can approve or
+/// reject a proposed containment action, and every proposal has an audit
+/// trail. Nothing is executed automatically.
 library;
 
 import 'package:flutter/material.dart';
 
 import 'api_client.dart';
-import 'screens/anomaly_list_screen.dart';
+import 'screens/home_shell.dart';
 
 void main() {
   runApp(const TraceguardApp());
@@ -26,7 +27,7 @@ class TraceguardApp extends StatelessWidget {
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF3355CC)),
         scaffoldBackgroundColor: const Color(0xFFF6F7FB),
       ),
-      home: AnomalyListScreen(api: ApiClient()),
+      home: HomeShell(api: ApiClient()),
     );
   }
 }

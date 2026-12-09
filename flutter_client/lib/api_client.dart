@@ -52,6 +52,56 @@ class ApiClient {
     return AnomalyDetail.fromJson(response);
   }
 
+  /// Load proposals. The approval queue asks for pending ones.
+  Future<List<ProposedAction>> fetchProposals({
+    String? status = 'pending',
+    int? anomalyId,
+  }) async {
+    final params = <String, String>{};
+    if (status != null) params['status'] = status;
+    if (anomalyId != null) params['anomaly_id'] = '$anomalyId';
+    final uri = Uri.parse('$baseUrl/api/proposals')
+        .replace(queryParameters: params.isEmpty ? null : params);
+    final response = await _get(uri);
+    if (response is! List) {
+      throw ApiException('Unexpected response from the proposal list.');
+    }
+    return response
+        .whereType<Map<String, dynamic>>()
+        .map(ProposedAction.fromJson)
+        .toList();
+  }
+
+  /// Load one proposal with its audit trail.
+  Future<ProposalDetail> fetchProposal(int id) async {
+    final response = await _get(Uri.parse('$baseUrl/api/proposals/$id'));
+    if (response is! Map<String, dynamic>) {
+      throw ApiException('Unexpected response from the proposal detail.');
+    }
+    return ProposalDetail.fromJson(response);
+  }
+
+  /// Approve one pending proposal. A 409 means it was already decided.
+  Future<ProposedAction> approveProposal(int id, {String? note}) async {
+    final body = await _post(
+      Uri.parse('$baseUrl/api/proposals/$id/approve'),
+      {'note': note},
+    );
+    return ProposedAction.fromJson(body as Map<String, dynamic>);
+  }
+
+  /// Reject one pending proposal. The backend requires a note.
+  Future<ProposedAction> rejectProposal(int id, {required String note}) async {
+    final body = await _post(
+      Uri.parse('$baseUrl/api/proposals/$id/reject'),
+      {'note': note},
+    );
+    return ProposedAction.fromJson(body as Map<String, dynamic>);
+  }
+
+  /// The analyst label sent with every decision request.
+  static const String analyst = 'analyst';
+
   /// Ask the backend to rescan all stored events.
   Future<int> runEngine() async {
     final response = await http
@@ -62,6 +112,29 @@ class ApiClient {
       throw ApiException('Engine run failed (HTTP ${response.statusCode}).');
     }
     return (body['anomalies_found'] as num?)?.toInt() ?? 0;
+  }
+
+  Future<dynamic> _post(Uri uri, Map<String, dynamic> body) async {
+    final response = await http
+        .post(
+          uri,
+          headers: const {
+            'Content-Type': 'application/json',
+            'X-Analyst': analyst,
+          },
+          body: jsonEncode(body),
+        )
+        .timeout(const Duration(seconds: 30));
+    final decoded = _decode(response);
+    if (response.statusCode != 200) {
+      final detail = decoded is Map<String, dynamic> ? decoded['detail'] : null;
+      throw ApiException(
+        detail is String
+            ? detail
+            : 'Request failed (HTTP ${response.statusCode}).',
+      );
+    }
+    return decoded;
   }
 
   Future<dynamic> _get(Uri uri) async {

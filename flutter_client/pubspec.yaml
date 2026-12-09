@@ -1,5 +1,5 @@
 name: traceguard_client
-description: TRACEGUARD anomaly review client (Milestone 1).
+description: TRACEGUARD anomaly review and approval queue client (Milestone 2).
 publish_to: "none"
 version: 0.1.0+1
 
