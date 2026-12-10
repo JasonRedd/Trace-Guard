@@ -138,6 +138,78 @@ def propose_for(anomaly: Anomaly) -> list[ProposalSpec]:
             )
         )
 
+    elif kind == "new_destination":
+        # Footprint Intelligence: a host reached a destination it never used.
+        dst_ip = evidence.get("dst_ip") or evidence.get("target") or key
+        specs.append(
+            ProposalSpec(
+                action_type="block_destination",
+                target=dst_ip,
+                description=(
+                    f"Block outbound traffic to the new destination {dst_ip}."
+                ),
+                risk_level=_risk(anomaly.severity, low="medium"),
+            )
+        )
+        host = evidence.get("hostname")
+        if host and anomaly.severity in ("high", "critical"):
+            specs.append(
+                ProposalSpec(
+                    action_type="isolate_host",
+                    target=host,
+                    description=f"Isolate host {host} from the network.",
+                    risk_level=_risk(anomaly.severity),
+                )
+            )
+
+    elif kind == "new_process_on_host":
+        # Footprint Intelligence: a host ran a process it never ran before.
+        process = evidence.get("process") or evidence.get("target") or "unknown"
+        specs.append(
+            ProposalSpec(
+                action_type="kill_process",
+                target=process,
+                description=(
+                    f"Stop the new process {process} on host {key} and block it."
+                ),
+                risk_level=_risk(anomaly.severity),
+            )
+        )
+        if anomaly.severity in ("high", "critical"):
+            specs.append(
+                ProposalSpec(
+                    action_type="isolate_host",
+                    target=key,
+                    description=f"Isolate host {key} from the network.",
+                    risk_level=_risk(anomaly.severity),
+                )
+            )
+
+    elif kind == "new_login_pair":
+        # Footprint Intelligence: a user logged in to a host for the first time.
+        host = evidence.get("hostname") or "unknown host"
+        specs.append(
+            ProposalSpec(
+                action_type="investigate_entity",
+                target=f"{key}->{host}",
+                description=(
+                    f"Review the first login of user {key} to host {host}."
+                ),
+                risk_level=_risk(anomaly.severity),
+            )
+        )
+        if anomaly.severity != "low":
+            specs.append(
+                ProposalSpec(
+                    action_type="disable_user",
+                    target=key,
+                    description=(
+                        f"Suspend user {key} while the new login pair is reviewed."
+                    ),
+                    risk_level=_risk(anomaly.severity, high="high"),
+                )
+            )
+
     else:
         # Safe fallback: a new anomaly type still reaches an analyst.
         specs.append(
