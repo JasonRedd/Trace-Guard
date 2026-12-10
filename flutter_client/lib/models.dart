@@ -296,6 +296,118 @@ class FootprintDetail {
   }
 }
 
+/// One finding inside an attack path, with its MITRE technique.
+class AttackPathStep {
+  const AttackPathStep({
+    required this.stepOrder,
+    required this.anomalyId,
+    required this.anomalyType,
+    required this.techniqueId,
+    required this.techniqueName,
+    required this.entityType,
+    required this.entityKey,
+    required this.occurredAt,
+  });
+
+  final int stepOrder;
+  final int anomalyId;
+  final String anomalyType;
+  final String techniqueId;
+  final String techniqueName;
+  final String entityType;
+  final String entityKey;
+  final DateTime occurredAt;
+
+  factory AttackPathStep.fromJson(Map<String, dynamic> json) {
+    return AttackPathStep(
+      stepOrder: (json['step_order'] as num?)?.toInt() ?? 0,
+      anomalyId: (json['anomaly_id'] as num?)?.toInt() ?? 0,
+      anomalyType: (json['anomaly_type'] ?? '') as String,
+      techniqueId: (json['technique_id'] ?? '') as String,
+      techniqueName: (json['technique_name'] ?? '') as String,
+      entityType: (json['entity_type'] ?? '') as String,
+      entityKey: (json['entity_key'] ?? '') as String,
+      occurredAt:
+          DateTime.tryParse((json['occurred_at'] ?? '') as String)?.toLocal() ??
+              DateTime.now(),
+    );
+  }
+}
+
+/// One linked chain of findings from `GET /api/attack-paths`.
+class AttackPathSummary {
+  const AttackPathSummary({
+    required this.id,
+    required this.title,
+    required this.status,
+    required this.severity,
+    required this.riskScore,
+    required this.hostname,
+    required this.startTime,
+    required this.endTime,
+    required this.stepCount,
+    required this.techniques,
+    required this.entities,
+  });
+
+  final int id;
+  final String title;
+  final String status;
+  final String severity;
+  final double riskScore;
+  final String? hostname;
+  final DateTime startTime;
+  final DateTime endTime;
+  final int stepCount;
+  final List<String> techniques;
+  final List<String> entities;
+
+  factory AttackPathSummary.fromJson(Map<String, dynamic> json) {
+    List<String> strings(dynamic value) => value is List
+        ? value.map((item) => '$item').toList()
+        : const <String>[];
+
+    return AttackPathSummary(
+      id: (json['id'] as num?)?.toInt() ?? 0,
+      title: (json['title'] ?? '') as String,
+      status: (json['status'] ?? 'open') as String,
+      severity: (json['severity'] ?? 'low') as String,
+      riskScore: (json['risk_score'] as num?)?.toDouble() ?? 0,
+      hostname: json['hostname'] as String?,
+      startTime:
+          DateTime.tryParse((json['start_time'] ?? '') as String)?.toLocal() ??
+              DateTime.now(),
+      endTime:
+          DateTime.tryParse((json['end_time'] ?? '') as String)?.toLocal() ??
+              DateTime.now(),
+      stepCount: (json['step_count'] as num?)?.toInt() ?? 0,
+      techniques: strings(json['techniques']),
+      entities: strings(json['entities']),
+    );
+  }
+}
+
+/// One attack path with its ordered steps.
+class AttackPathDetail {
+  const AttackPathDetail({required this.path, required this.steps});
+
+  final AttackPathSummary path;
+  final List<AttackPathStep> steps;
+
+  factory AttackPathDetail.fromJson(Map<String, dynamic> json) {
+    final steps = json['steps'];
+    return AttackPathDetail(
+      path: AttackPathSummary.fromJson(json),
+      steps: steps is List
+          ? steps
+              .whereType<Map<String, dynamic>>()
+              .map(AttackPathStep.fromJson)
+              .toList()
+          : const <AttackPathStep>[],
+    );
+  }
+}
+
 /// One anomaly plus its evidence and source event.
 class AnomalyDetail {
   const AnomalyDetail({

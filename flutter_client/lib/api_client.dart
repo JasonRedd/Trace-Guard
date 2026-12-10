@@ -82,6 +82,27 @@ class ApiClient {
     return FootprintDetail.fromJson(response);
   }
 
+  /// Load every attack path, highest risk first.
+  Future<List<AttackPathSummary>> fetchAttackPaths() async {
+    final response = await _get(Uri.parse('$baseUrl/api/attack-paths'));
+    if (response is! List) {
+      throw ApiException('Unexpected response from the attack path list.');
+    }
+    return response
+        .whereType<Map<String, dynamic>>()
+        .map(AttackPathSummary.fromJson)
+        .toList();
+  }
+
+  /// Load one attack path with its ordered steps.
+  Future<AttackPathDetail> fetchAttackPath(int id) async {
+    final response = await _get(Uri.parse('$baseUrl/api/attack-paths/$id'));
+    if (response is! Map<String, dynamic>) {
+      throw ApiException('Unexpected response from the attack path detail.');
+    }
+    return AttackPathDetail.fromJson(response);
+  }
+
   /// Load proposals. The approval queue asks for pending ones.
   Future<List<ProposedAction>> fetchProposals({
     String? status = 'pending',
