@@ -31,6 +31,8 @@ from .ingest import store_events
 from .models import (
     Anomaly,
     Asset,
+    AttackPath,
+    AttackPathStep,
     BehaviourBaseline,
     FootprintEdge,
     NetworkFlow,
@@ -290,6 +292,8 @@ def reset_database(db: Session) -> None:
     for model in (
         ProposalAudit,
         ProposedAction,
+        AttackPathStep,
+        AttackPath,
         Anomaly,
         BehaviourBaseline,
         FootprintEdge,
@@ -363,7 +367,8 @@ def main() -> None:
             f"{result['events']} events, {result['baselines_updated']} baselines, "
             f"{result['anomalies_found']} anomalies, "
             f"{result['footprint_edges']} footprint edges "
-            f"({result['footprint_findings']} new-edge findings)."
+            f"({result['footprint_findings']} new-edge findings), "
+            f"{result['attack_paths']} attack paths."
         )
 
 
