@@ -6,6 +6,7 @@ Tables:
   network_flows     - one row per observed network transfer
   security_events   - normalized event log (the source of truth)
   behaviour_baselines - learned normal activity per entity and metric
+  footprint_edges   - learned relationships per entity (Footprint Intelligence)
   anomalies         - scored deviations with reason and evidence
   proposed_actions  - containment actions waiting for an analyst decision
   proposal_audit    - immutable log of every proposal state change
@@ -143,6 +144,46 @@ class BehaviourBaseline(Base):
 
     __table_args__ = (
         UniqueConstraint("entity_type", "entity_key", "metric", name="uq_baseline_entity_metric"),
+    )
+
+
+class FootprintEdge(Base):
+    """One learned relationship edge of one entity.
+
+    A footprint is the set of normal relationships for one entity. There are
+    three edge kinds, taken from stored events and network flows:
+
+      login_to_host      user  -> hostname
+      host_to_destination host -> "ip:port" (bytes and port are kept)
+      host_to_process    host  -> process name
+
+    ``learned_count`` is how many times the edge appeared in the learning
+    window. ``detection_count`` is how many times it appeared afterwards. An
+    edge is known when ``learned_count`` reaches the threshold in
+    ``engine/footprint.py``; otherwise, if it appears in the detection window,
+    it is new.
+
+    Rows are rebuilt from all stored events on each engine run, exactly like
+    baselines. The unique constraint makes the edge identity explicit.
+    """
+
+    __tablename__ = "footprint_edges"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    entity_type: Mapped[str] = mapped_column(String(32), index=True)
+    entity_key: Mapped[str] = mapped_column(String(256), index=True)
+    edge_kind: Mapped[str] = mapped_column(String(32), index=True)
+    target: Mapped[str] = mapped_column(String(256), index=True)
+    dst_port: Mapped[int | None] = mapped_column(Integer)
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    learned_count: Mapped[int] = mapped_column(Integer, default=0)
+    detection_count: Mapped[int] = mapped_column(Integer, default=0)
+    total_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("entity_key", "edge_kind", "target", name="uq_footprint_edge"),
     )
 
 
