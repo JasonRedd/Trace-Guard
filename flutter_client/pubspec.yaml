@@ -1,5 +1,5 @@
 name: traceguard_client
-description: TRACEGUARD anomaly, approval and footprint client (Milestone 3).
+description: TRACEGUARD anomaly, approval, footprint and attack path client (Milestone 4).
 publish_to: "none"
 version: 0.1.0+1
 
