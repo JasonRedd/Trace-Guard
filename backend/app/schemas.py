@@ -128,6 +128,8 @@ class EngineRunResult(BaseModel):
     footprint_edges: int = 0
     footprint_new_edges: int = 0
     footprint_findings: int = 0
+    # Attack Path Intelligence count (Milestone 4).
+    attack_paths: int = 0
 
 
 class ProposalOut(BaseModel):
@@ -206,6 +208,42 @@ class FootprintDetailOut(BaseModel):
     new_count: int
     known_edges: list[FootprintEdgeOut] = Field(default_factory=list)
     new_edges: list[FootprintEdgeOut] = Field(default_factory=list)
+
+
+class AttackPathStepOut(BaseModel):
+    """One finding inside an attack path, with its technique and time."""
+
+    step_order: int
+    anomaly_id: int
+    anomaly_type: str
+    technique_id: str
+    technique_name: str
+    entity_type: str
+    entity_key: str
+    occurred_at: datetime
+
+
+class AttackPathSummaryOut(BaseModel):
+    """One attack path as it appears in the list."""
+
+    id: int
+    path_key: str
+    title: str
+    status: str
+    severity: str
+    risk_score: float
+    hostname: str | None
+    start_time: datetime
+    end_time: datetime
+    step_count: int
+    techniques: list[str] = Field(default_factory=list)
+    entities: list[str] = Field(default_factory=list)
+
+
+class AttackPathDetailOut(AttackPathSummaryOut):
+    """One attack path with its steps in time order."""
+
+    steps: list[AttackPathStepOut] = Field(default_factory=list)
 
 
 class ApproveIn(BaseModel):
