@@ -7,6 +7,7 @@ attack-like behaviours on the last day:
   * bob runs mimikatz.exe (a rare process)
   * carol sends 850 MB to her usual external host (abnormal transfer)
   * alice sends 450 MB to an external host she normally uses lightly
+  * bob sends 620 MB to a brand-new external destination (footprint finding)
 
 Usage::
 
@@ -31,6 +32,7 @@ from .models import (
     Anomaly,
     Asset,
     BehaviourBaseline,
+    FootprintEdge,
     NetworkFlow,
     ProposalAudit,
     ProposedAction,
@@ -242,6 +244,26 @@ def build_demo_events() -> list[EventIn]:
             raw={"demo": True, "kind": "injected_large_transfer"},
         )
     )
+    # Milestone 3: a new destination that bob never used before, with a large
+    # upload. Footprint Intelligence raises this edge as a critical finding.
+    events.append(
+        _event(
+            "network_flow",
+            anomaly_day.replace(hour=16, minute=20, second=0),
+            user=bob,
+            hostname=bob["hostname"],
+            ip=bob["ip"],
+            network=NetworkInfo(
+                src_ip=bob["ip"],
+                dst_ip="203.0.113.77",
+                dst_port=8443,
+                protocol="TCP",
+                bytes_out=620 * 1024 * 1024,
+                bytes_in=3 * 1024 * 1024,
+            ),
+            raw={"demo": True, "kind": "injected_new_destination"},
+        )
+    )
     events.append(
         _event(
             "network_flow",
@@ -270,6 +292,7 @@ def reset_database(db: Session) -> None:
         ProposedAction,
         Anomaly,
         BehaviourBaseline,
+        FootprintEdge,
         NetworkFlow,
         SecurityEvent,
         Asset,
@@ -338,7 +361,9 @@ def main() -> None:
         print(
             "Seed complete: "
             f"{result['events']} events, {result['baselines_updated']} baselines, "
-            f"{result['anomalies_found']} anomalies."
+            f"{result['anomalies_found']} anomalies, "
+            f"{result['footprint_edges']} footprint edges "
+            f"({result['footprint_findings']} new-edge findings)."
         )
 
 
