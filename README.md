@@ -4,17 +4,18 @@ TRACEGUARD is a cybersecurity intelligence and threat-investigation platform.
 It collects normalized security events, learns what is normal for each entity,
 and flags activity that deviates from that normal.
 
-**Milestone 3 of 5: Footprint Intelligence.**
+**Milestone 4 of 5: Attack Path Intelligence.**
 Milestone 1 detects and explains. Milestone 2 adds proposed containment
 actions, analyst decisions and an immutable audit trail. Milestone 3 learns
 the normal relationships of each entity and flags relationships it has never
-seen before. Nothing is contained automatically: an analyst must approve or
-reject every proposal.
+seen before. Milestone 4 links the findings into ordered attack paths and maps
+each step to a MITRE ATT&CK technique. Nothing is contained automatically: an
+analyst must approve or reject every proposal.
 
 Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
 **V. Murari** (UID 111724016044).
 
-## What the project includes (Milestones 1, 2 and 3)
+## What the project includes (Milestones 1 to 4)
 
 - Event ingest API that accepts one event or a list of normalized JSON events.
 - PostgreSQL storage for assets, users, network flows, security events,
@@ -24,12 +25,16 @@ Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
 - Anomaly API with the score, the reason and the evidence behind each flag.
 - Footprint Intelligence: learned relationship edges per entity (logins,
   destinations, processes) and findings for new edges.
+- Attack Path Intelligence: findings linked into time-ordered paths, each
+  step mapped to a MITRE ATT&CK technique, with one containment proposal per
+  path.
 - Rule-based proposal generator: every flagged anomaly gets one or more
   pending containment actions (no LLM, no external call).
 - Approval API with list, detail, approve, reject, bulk approve and an
   immutable audit trail.
 - Flutter client with an anomaly list, an anomaly detail screen, an approval
-  queue, a proposal audit trail view and a footprint screen.
+  queue, a proposal audit trail view, a footprint screen and an attack path
+  timeline.
 - Demo seed data so the app is never empty.
 
 ## Folder layout
@@ -45,7 +50,7 @@ Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
 │   │   ├── main.py           FastAPI app, health and engine-run endpoint
 │   │   ├── config.py         settings from environment variables
 │   │   ├── database.py       SQLAlchemy engine and session
-│   │   ├── models.py         assets, users, flows, events, baselines, anomalies
+│   │   ├── models.py         assets, users, flows, events, baselines, anomalies, paths
 │   │   ├── schemas.py        normalized event contract and API responses
 │   │   ├── ingest.py         POST /api/ingest and entity upsert
 │   │   ├── seed.py           demo data generator (python -m app.seed)
@@ -54,13 +59,16 @@ Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
 │   │   │   ├── scoring.py    robust z-score, severity, helpers
 │   │   │   ├── behaviour.py  detection rules and engine run
 │   │   │   ├── footprint.py  Footprint Intelligence: edges and new-edge findings
+│   │   │   ├── attack_paths.py Attack Path Intelligence: link, rebuild, propose
+│   │   │   ├── techniques.py  fixed anomaly type to MITRE ATT&CK table
 │   │   │   ├── candidates.py shared anomaly candidate used by both engines
 │   │   │   └── proposals.py  rule-based containment proposal generator
 │   │   └── api/
 │   │       ├── anomalies.py  GET /api/anomalies and detail endpoint
 │   │       ├── footprints.py footprint summary and detail endpoints
+│   │       ├── attack_paths.py attack path list and detail endpoints
 │   │       └── proposals.py  approval queue, decisions and audit trail
-│   └── tests/                43 pytest tests (ingest, engine, API, approvals, footprint)
+│   └── tests/                53 pytest tests (ingest, engine, API, approvals, footprint, paths)
 └── flutter_client/
     ├── pubspec.yaml
     ├── web/index.html
@@ -70,13 +78,15 @@ Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
         ├── models.dart
         ├── ui.dart
         └── screens/
-            ├── home_shell.dart            anomaly, approval and footprint tabs
+            ├── home_shell.dart            anomaly, approval, footprint and path tabs
             ├── anomaly_list_screen.dart
             ├── anomaly_detail_screen.dart
             ├── approval_queue_screen.dart
             ├── proposal_detail_screen.dart
             ├── footprint_list_screen.dart
-            └── footprint_detail_screen.dart
+            ├── footprint_detail_screen.dart
+            ├── attack_path_list_screen.dart
+            └── attack_path_detail_screen.dart
 ```
 
 ## Requirements
@@ -176,8 +186,8 @@ It also creates `srv-01` (10.0.0.10) and seven days of normal activity, then
 injects five attack-like events: an off-hours login by alice, a rare process
 (`mimikatz.exe`) by bob, two large uploads (carol 850 MB, alice 450 MB), and
 a 620 MB upload by bob to a destination he never used before. The seed runs
-the engine, so the anomalies, footprint findings and their pending proposals
-exist after the first start.
+the engine, so the anomalies, footprint findings, attack paths and their
+pending proposals exist after the first start.
 
 ## API endpoints
 
@@ -189,6 +199,8 @@ exist after the first start.
 | GET    | `/api/anomalies/{id}`             | One anomaly with evidence and source event |
 | GET    | `/api/footprints`                 | Entities with known and new edge counts    |
 | GET    | `/api/footprints/{entity_key}`    | One footprint: known edges against new edges |
+| GET    | `/api/attack-paths`               | Linked attack paths, highest risk first |
+| GET    | `/api/attack-paths/{id}`          | One path with its ordered steps and techniques |
 | GET    | `/api/proposals`                  | List proposals (default: pending queue)    |
 | GET    | `/api/proposals/{id}`             | One proposal with its audit trail          |
 | GET    | `/api/proposals/{id}/audit`       | Audit trail of one proposal                |
@@ -414,7 +426,8 @@ counts:
   "proposals_created": 0,
   "footprint_edges": 23,
   "footprint_new_edges": 2,
-  "footprint_findings": 2
+  "footprint_findings": 2,
+  "attack_paths": 3
 }
 ```
 
@@ -446,6 +459,90 @@ curl 'http://localhost:8000/api/anomalies?anomaly_type=new_destination'
 curl 'http://localhost:8000/api/proposals?status=pending'
 ```
 
+## How Attack Path Intelligence works
+
+An **attack path** is an ordered chain of the findings that are already in the
+`anomalies` table. One path is made for each linked group. Each step is one
+finding: it keeps the anomaly id, the entity, the technique and the time.
+
+**The linking rule.** A finding is placed on the hosts it concerns. The host
+comes from the evidence field `hostname`, or from the entity key when the
+finding is about a host itself. Two findings join the same path when they
+**share a host**. So a login finding on a host, then a process finding on that
+same host, then a network flow from that host form one chain. A finding with
+no host joins findings of the same user instead. Steps are sorted by time,
+earliest first. A group with one finding is still a path, so no finding is
+lost.
+
+With the demo data this rule gives three paths:
+
+| Path | Host | Steps | Title |
+|------|------|-------|-------|
+| 1 | ws-01 | off-hours login by alice, 450 MB transfer from ws-01 | Suspected data theft from ws-01 |
+| 2 | ws-02 | mimikatz.exe, new process on ws-02, 620 MB transfer to a new destination | Suspected data theft from ws-02 |
+| 3 | ws-03 | 850 MB transfer from ws-03 | Suspected data theft from ws-03 |
+
+The title is chosen from the techniques in the path: a path with exfiltration
+is called data theft, a path with credential dumping is called a credential
+dump, and a path with valid accounts is called a credential attack.
+
+**The risk score** starts from the highest step score and adds 4 points for
+each extra step (the chain is more risky than its worst finding). The result
+is capped at 100, and the usual severity bands give `low` to `critical`.
+
+**The technique table** is one fixed dictionary in
+`backend/app/engine/techniques.py`. No external service is called. To add a
+mapping, add one row.
+
+| Anomaly type | MITRE ATT&CK technique |
+|--------------|------------------------|
+| `off_hours_login` | T1078 Valid Accounts |
+| `new_login_pair` | T1078 Valid Accounts |
+| `unusual_process_execution` | T1059 Command and Scripting Interpreter; T1003 OS Credential Dumping for mimikatz.exe and other known credential tools |
+| `new_process_on_host` | T1204 User Execution |
+| `abnormal_data_transfer` | T1041 Exfiltration Over C2 Channel |
+| `new_destination` | T1041 Exfiltration Over C2 Channel |
+| `unusual_activity_volume` | T1071 Application Layer Protocol |
+| any other type | T1071 Application Layer Protocol (fallback) |
+
+**Rebuild and identity.** Paths are stored in `attack_paths` and
+`attack_path_steps` and rebuilt on each engine run. A path keeps its database
+id when its host is the same, or when it still shares at least one finding
+with the stored path. The status is kept, and a group that no longer exists is
+removed with its steps. A second run therefore makes no duplicate path and
+loses no analyst decision.
+
+**One proposal per path.** Each path gets one proposal for the single most
+useful containment action: `isolate_host` for the path host, or `disable_user`
+when there is no host. The proposal is written to the existing
+`proposed_actions` table with a normal audit row, so the approval queue works
+with no change. A path that already has a proposal keeps it: a decided path is
+never given a second one.
+
+`POST /api/engine/run` returns the path count next to the other counts
+(`attack_paths`).
+
+### List attack paths
+
+```bash
+curl http://localhost:8000/api/attack-paths
+```
+
+Each item has `id`, `title`, `status`, `severity`, `risk_score`, `hostname`,
+`start_time`, `end_time`, `step_count`, the `techniques` of its steps and the
+`entities` it touches. The list is sorted by risk, highest first.
+
+### Read one attack path
+
+```bash
+curl http://localhost:8000/api/attack-paths/1
+```
+
+The response has the same summary fields plus `steps`. Each step has
+`step_order`, `anomaly_id`, `anomaly_type`, `technique_id`, `technique_name`,
+`entity_type`, `entity_key` and `occurred_at`. Steps are in time order. An
+unknown id returns 404.
+
 ## Run the backend tests
 
 ```bash
@@ -464,7 +561,10 @@ reject (note required), a second decision returning 409, atomic bulk approve
 and the audit rows written for creation and each decision. The footprint
 tests cover edge building for all three kinds, the known/new split, one
 finding per edge, the finding reaching the proposal queue, idempotent repeat
-runs that keep a decision, and the two read endpoints.
+runs that keep a decision, and the two read endpoints. The attack path tests
+cover the linking rule, the technique table and the mimikatz case, the step
+order, the single proposal per path, idempotent rebuilds that keep the path id
+and a decision, and the two read endpoints.
 
 ## Run the Flutter client
 
@@ -476,7 +576,7 @@ flutter run -d chrome --dart-define=API_BASE_URL=http://localhost:8000
 ```
 
 The base URL defaults to `http://localhost:8000`, so the `--dart-define` flag
-is optional for local work. The client has three tabs and six screens:
+is optional for local work. The client has four tabs and eight screens:
 
 1. **Anomaly list** (tab): severity filter chips, pull-to-refresh, a "rescore"
    button, score and reason for each anomaly.
@@ -490,6 +590,10 @@ is optional for local work. The client has three tabs and six screens:
    badge when it has new edges.
 6. **Footprint detail**: the known edges against the new edges, with the edge
    kind, target, bytes and sighting counts.
+7. **Attack Paths** (tab): every linked path, highest risk first, with its
+   severity, risk score, step count and technique ids.
+8. **Attack path detail**: the chain as a vertical timeline. Each step shows
+   the technique id and name, the entity, the anomaly type and the time.
 
 There is no login screen. The client sends the label `analyst` in the
 `X-Analyst` header on decisions.
@@ -512,5 +616,8 @@ There is no login screen. The client sends the label `analyst` in the
 - CORS is open for local development.
 - Footprint edges are rebuilt from the full event history on each run; the
   learning window is a fixed 70% split, not a calendar period.
+- Attack paths link findings by a shared host only. A longer causal link (for
+  example a user who moves between hosts) is not followed yet.
+- A path status cannot be changed from the client yet; it stays `open`.
 - Planned next engines: threat intelligence enrichment, correlation, risk
   scoring and response workflow.
