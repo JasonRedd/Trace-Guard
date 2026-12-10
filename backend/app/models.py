@@ -8,6 +8,8 @@ Tables:
   behaviour_baselines - learned normal activity per entity and metric
   footprint_edges   - learned relationships per entity (Footprint Intelligence)
   anomalies         - scored deviations with reason and evidence
+  attack_paths      - linked chains of findings, rebuilt on each engine run
+  attack_path_steps - one ordered finding inside one attack path
   proposed_actions  - containment actions waiting for an analyst decision
   proposal_audit    - immutable log of every proposal state change
 """
@@ -214,13 +216,69 @@ class Anomaly(Base):
     engine_run_id: Mapped[str | None] = mapped_column(String(64), index=True)
 
 
+class AttackPath(Base):
+    """One chain of linked findings, rebuilt from the anomalies of a run.
+
+    ``path_key`` is the identity used for matching: the host the chain runs
+    on, or the user. ``signature`` keeps the dedupe keys of the findings, so a
+    changed grouping can reuse the stored row (and its status) instead of
+    making a second path. ``status`` is kept across rebuilds.
+    """
+
+    __tablename__ = "attack_paths"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    path_key: Mapped[str] = mapped_column(String(256), unique=True, index=True)
+    title: Mapped[str] = mapped_column(String(256))
+    status: Mapped[str] = mapped_column(String(16), default="open", index=True)
+    severity: Mapped[str] = mapped_column(String(16), index=True)
+    risk_score: Mapped[float] = mapped_column(Float, default=0)
+    hostname: Mapped[str | None] = mapped_column(String(128), index=True)
+    start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    step_count: Mapped[int] = mapped_column(Integer, default=0)
+    signature: Mapped[list] = mapped_column(JSON, default=list)
+    engine_run_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    steps: Mapped[list["AttackPathStep"]] = relationship(
+        back_populates="path", order_by="AttackPathStep.step_order"
+    )
+
+
+class AttackPathStep(Base):
+    """One finding inside a path, with its position and MITRE technique."""
+
+    __tablename__ = "attack_path_steps"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    path_id: Mapped[int] = mapped_column(ForeignKey("attack_paths.id"), index=True)
+    step_order: Mapped[int] = mapped_column(Integer, default=1)
+    anomaly_id: Mapped[int] = mapped_column(ForeignKey("anomalies.id"), index=True)
+    anomaly_type: Mapped[str] = mapped_column(String(64))
+    technique_id: Mapped[str] = mapped_column(String(16))
+    technique_name: Mapped[str] = mapped_column(String(128))
+    entity_type: Mapped[str] = mapped_column(String(32))
+    entity_key: Mapped[str] = mapped_column(String(256))
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+    path: Mapped[AttackPath] = relationship(back_populates="steps")
+
+    __table_args__ = (
+        UniqueConstraint("path_id", "step_order", name="uq_attack_path_step_order"),
+    )
+
+
 class ProposedAction(Base):
     """One containment action suggested for an anomaly.
 
     Proposals are created by the engine and stay ``pending`` until an analyst
     approves or rejects them. One anomaly can have more than one proposal.
-    ``dedupe_key`` makes proposal generation repeatable: a second engine run
-    finds the existing row instead of making a duplicate.
+    Attack Path Intelligence also writes one path-level proposal here, so the
+    approval queue needs no change. ``dedupe_key`` makes proposal generation
+    repeatable: a second engine run finds the existing row instead of making a
+    duplicate.
     """
 
     __tablename__ = "proposed_actions"
