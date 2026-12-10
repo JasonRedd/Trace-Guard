@@ -24,7 +24,7 @@ TECHNIQUE_TABLE: dict[str, tuple[str, str]] = {
 }
 
 # Used for an anomaly type that is not in the table, so every step still has
-a technique and the screen never shows an empty field.
+# a technique and the screen never shows an empty field.
 FALLBACK_TECHNIQUE = ("T1071", "Application Layer Protocol")
 
 CREDENTIAL_DUMPING = ("T1003", "OS Credential Dumping")
