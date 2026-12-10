@@ -19,12 +19,19 @@ class ApiException implements Exception {
 }
 
 class ApiClient {
-  ApiClient({String? baseUrl})
-      : baseUrl = baseUrl ??
-            const String.fromEnvironment(
-              'API_BASE_URL',
-              defaultValue: 'http://localhost:8000',
-            );
+  ApiClient({String? baseUrl}) : baseUrl = baseUrl ?? _defaultBaseUrl();
+
+  /// Use the build-time override, then the page origin when the client is
+  /// served from a host (for example a preview), else the local API.
+  static String _defaultBaseUrl() {
+    const fromEnv = String.fromEnvironment('API_BASE_URL');
+    if (fromEnv.isNotEmpty) return fromEnv;
+    final host = Uri.base.host;
+    if (host.isEmpty || host == 'localhost' || host == '127.0.0.1') {
+      return 'http://localhost:8000';
+    }
+    return '${Uri.base.scheme}://${Uri.base.authority}';
+  }
 
   final String baseUrl;
 
@@ -50,6 +57,29 @@ class ApiClient {
       throw ApiException('Unexpected response from the anomaly detail.');
     }
     return AnomalyDetail.fromJson(response);
+  }
+
+  /// Load every entity that has a footprint, new edges first.
+  Future<List<FootprintSummary>> fetchFootprints() async {
+    final response = await _get(Uri.parse('$baseUrl/api/footprints'));
+    if (response is! List) {
+      throw ApiException('Unexpected response from the footprint list.');
+    }
+    return response
+        .whereType<Map<String, dynamic>>()
+        .map(FootprintSummary.fromJson)
+        .toList();
+  }
+
+  /// Load one entity footprint: its known edges and its new edges.
+  Future<FootprintDetail> fetchFootprint(String entityKey) async {
+    final response = await _get(
+      Uri.parse('$baseUrl/api/footprints/${Uri.encodeComponent(entityKey)}'),
+    );
+    if (response is! Map<String, dynamic>) {
+      throw ApiException('Unexpected response from the footprint detail.');
+    }
+    return FootprintDetail.fromJson(response);
   }
 
   /// Load proposals. The approval queue asks for pending ones.

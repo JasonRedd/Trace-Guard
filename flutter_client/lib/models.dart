@@ -165,6 +165,137 @@ class ProposalDetail {
   }
 }
 
+/// One learned relationship edge from `GET /api/footprints/{entity}`.
+class FootprintEdge {
+  const FootprintEdge({
+    required this.entityType,
+    required this.entityKey,
+    required this.edgeKind,
+    required this.target,
+    required this.dstPort,
+    required this.status,
+    required this.count,
+    required this.learnedCount,
+    required this.detectionCount,
+    required this.totalBytes,
+    required this.firstSeen,
+    required this.lastSeen,
+  });
+
+  final String entityType;
+  final String entityKey;
+  final String edgeKind;
+  final String target;
+  final int? dstPort;
+  final String status;
+  final int count;
+  final int learnedCount;
+  final int detectionCount;
+  final int totalBytes;
+  final DateTime firstSeen;
+  final DateTime lastSeen;
+
+  bool get isNew => status == 'new';
+
+  factory FootprintEdge.fromJson(Map<String, dynamic> json) {
+    return FootprintEdge(
+      entityType: (json['entity_type'] ?? '') as String,
+      entityKey: (json['entity_key'] ?? '') as String,
+      edgeKind: (json['edge_kind'] ?? '') as String,
+      target: (json['target'] ?? '') as String,
+      dstPort: (json['dst_port'] as num?)?.toInt(),
+      status: (json['status'] ?? 'known') as String,
+      count: (json['count'] as num?)?.toInt() ?? 0,
+      learnedCount: (json['learned_count'] as num?)?.toInt() ?? 0,
+      detectionCount: (json['detection_count'] as num?)?.toInt() ?? 0,
+      totalBytes: (json['total_bytes'] as num?)?.toInt() ?? 0,
+      firstSeen:
+          DateTime.tryParse((json['first_seen'] ?? '') as String)?.toLocal() ??
+              DateTime.now(),
+      lastSeen:
+          DateTime.tryParse((json['last_seen'] ?? '') as String)?.toLocal() ??
+              DateTime.now(),
+    );
+  }
+
+  /// Human-readable label for the edge kind.
+  String get kindLabel => switch (edgeKind) {
+        'login_to_host' => 'Login pair',
+        'host_to_destination' => 'Destination',
+        'host_to_process' => 'Process',
+        _ => edgeKind.replaceAll('_', ' '),
+      };
+}
+
+/// One entity and the size of its footprint.
+class FootprintSummary {
+  const FootprintSummary({
+    required this.entityType,
+    required this.entityKey,
+    required this.knownEdges,
+    required this.newEdges,
+    required this.totalEdges,
+    required this.lastSeen,
+  });
+
+  final String entityType;
+  final String entityKey;
+  final int knownEdges;
+  final int newEdges;
+  final int totalEdges;
+  final DateTime lastSeen;
+
+  factory FootprintSummary.fromJson(Map<String, dynamic> json) {
+    return FootprintSummary(
+      entityType: (json['entity_type'] ?? '') as String,
+      entityKey: (json['entity_key'] ?? '') as String,
+      knownEdges: (json['known_edges'] as num?)?.toInt() ?? 0,
+      newEdges: (json['new_edges'] as num?)?.toInt() ?? 0,
+      totalEdges: (json['total_edges'] as num?)?.toInt() ?? 0,
+      lastSeen:
+          DateTime.tryParse((json['last_seen'] ?? '') as String)?.toLocal() ??
+              DateTime.now(),
+    );
+  }
+}
+
+/// One entity footprint: known edges against new edges.
+class FootprintDetail {
+  const FootprintDetail({
+    required this.entityType,
+    required this.entityKey,
+    required this.knownCount,
+    required this.newCount,
+    required this.knownEdges,
+    required this.newEdges,
+  });
+
+  final String entityType;
+  final String entityKey;
+  final int knownCount;
+  final int newCount;
+  final List<FootprintEdge> knownEdges;
+  final List<FootprintEdge> newEdges;
+
+  factory FootprintDetail.fromJson(Map<String, dynamic> json) {
+    List<FootprintEdge> edges(dynamic value) => value is List
+        ? value
+            .whereType<Map<String, dynamic>>()
+            .map(FootprintEdge.fromJson)
+            .toList()
+        : <FootprintEdge>[];
+
+    return FootprintDetail(
+      entityType: (json['entity_type'] ?? '') as String,
+      entityKey: (json['entity_key'] ?? '') as String,
+      knownCount: (json['known_count'] as num?)?.toInt() ?? 0,
+      newCount: (json['new_count'] as num?)?.toInt() ?? 0,
+      knownEdges: edges(json['known_edges']),
+      newEdges: edges(json['new_edges']),
+    );
+  }
+}
+
 /// One anomaly plus its evidence and source event.
 class AnomalyDetail {
   const AnomalyDetail({
