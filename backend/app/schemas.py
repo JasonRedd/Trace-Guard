@@ -124,6 +124,10 @@ class EngineRunResult(BaseModel):
     baselines_updated: int
     events_scanned: int
     proposals_created: int = 0
+    # Footprint Intelligence counts (Milestone 3).
+    footprint_edges: int = 0
+    footprint_new_edges: int = 0
+    footprint_findings: int = 0
 
 
 class ProposalOut(BaseModel):
@@ -163,6 +167,45 @@ class ProposalDetailOut(BaseModel):
 
     proposal: ProposalOut
     audit: list[ProposalAuditOut] = Field(default_factory=list)
+
+
+class FootprintEdgeOut(BaseModel):
+    """One learned relationship edge, with its known/new status."""
+
+    entity_type: str
+    entity_key: str
+    edge_kind: str
+    target: str
+    dst_port: int | None
+    status: str  # known or new
+    count: int
+    learned_count: int
+    detection_count: int
+    total_bytes: int
+    first_seen: datetime
+    last_seen: datetime
+
+
+class FootprintSummaryOut(BaseModel):
+    """One entity and the size of its footprint."""
+
+    entity_type: str
+    entity_key: str
+    known_edges: int
+    new_edges: int
+    total_edges: int
+    last_seen: datetime
+
+
+class FootprintDetailOut(BaseModel):
+    """One entity with its known edges against its new edges."""
+
+    entity_type: str
+    entity_key: str
+    known_count: int
+    new_count: int
+    known_edges: list[FootprintEdgeOut] = Field(default_factory=list)
+    new_edges: list[FootprintEdgeOut] = Field(default_factory=list)
 
 
 class ApproveIn(BaseModel):
