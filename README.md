@@ -4,15 +4,17 @@ TRACEGUARD is a cybersecurity intelligence and threat-investigation platform.
 It collects normalized security events, learns what is normal for each entity,
 and flags activity that deviates from that normal.
 
-**Milestone 2 of 5: Approval Queue (human-in-the-loop).**
+**Milestone 3 of 5: Footprint Intelligence.**
 Milestone 1 detects and explains. Milestone 2 adds proposed containment
-actions, analyst decisions and an immutable audit trail. Nothing is contained
-automatically: an analyst must approve or reject every proposal.
+actions, analyst decisions and an immutable audit trail. Milestone 3 learns
+the normal relationships of each entity and flags relationships it has never
+seen before. Nothing is contained automatically: an analyst must approve or
+reject every proposal.
 
 Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
 **V. Murari** (UID 111724016044).
 
-## What the project includes (Milestones 1 and 2)
+## What the project includes (Milestones 1, 2 and 3)
 
 - Event ingest API that accepts one event or a list of normalized JSON events.
 - PostgreSQL storage for assets, users, network flows, security events,
@@ -20,12 +22,14 @@ Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
 - Behaviour Intelligence engine for three entity types: user, process and
   network flow.
 - Anomaly API with the score, the reason and the evidence behind each flag.
+- Footprint Intelligence: learned relationship edges per entity (logins,
+  destinations, processes) and findings for new edges.
 - Rule-based proposal generator: every flagged anomaly gets one or more
   pending containment actions (no LLM, no external call).
 - Approval API with list, detail, approve, reject, bulk approve and an
   immutable audit trail.
 - Flutter client with an anomaly list, an anomaly detail screen, an approval
-  queue and a proposal audit trail view.
+  queue, a proposal audit trail view and a footprint screen.
 - Demo seed data so the app is never empty.
 
 ## Folder layout
@@ -49,11 +53,14 @@ Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
 │   │   │   ├── baseline.py   learns median/MAD per entity and metric
 │   │   │   ├── scoring.py    robust z-score, severity, helpers
 │   │   │   ├── behaviour.py  detection rules and engine run
+│   │   │   ├── footprint.py  Footprint Intelligence: edges and new-edge findings
+│   │   │   ├── candidates.py shared anomaly candidate used by both engines
 │   │   │   └── proposals.py  rule-based containment proposal generator
 │   │   └── api/
 │   │       ├── anomalies.py  GET /api/anomalies and detail endpoint
+│   │       ├── footprints.py footprint summary and detail endpoints
 │   │       └── proposals.py  approval queue, decisions and audit trail
-│   └── tests/                35 pytest tests (ingest, engine, API, approvals)
+│   └── tests/                43 pytest tests (ingest, engine, API, approvals, footprint)
 └── flutter_client/
     ├── pubspec.yaml
     ├── web/index.html
@@ -63,11 +70,13 @@ Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
         ├── models.dart
         ├── ui.dart
         └── screens/
-            ├── home_shell.dart            anomaly and approval tabs
+            ├── home_shell.dart            anomaly, approval and footprint tabs
             ├── anomaly_list_screen.dart
             ├── anomaly_detail_screen.dart
             ├── approval_queue_screen.dart
-            └── proposal_detail_screen.dart
+            ├── proposal_detail_screen.dart
+            ├── footprint_list_screen.dart
+            └── footprint_detail_screen.dart
 ```
 
 ## Requirements
@@ -164,9 +173,10 @@ The seed creates three demo users and their workstations:
 | carol | HR          | 11:00 UTC         | ws-03       |
 
 It also creates `srv-01` (10.0.0.10) and seven days of normal activity, then
-injects four attack-like events: an off-hours login by alice, a rare process
-(`mimikatz.exe`) by bob, and two large uploads (carol 850 MB, alice 450 MB).
-The seed runs the engine, so the four anomalies and their pending proposals
+injects five attack-like events: an off-hours login by alice, a rare process
+(`mimikatz.exe`) by bob, two large uploads (carol 850 MB, alice 450 MB), and
+a 620 MB upload by bob to a destination he never used before. The seed runs
+the engine, so the anomalies, footprint findings and their pending proposals
 exist after the first start.
 
 ## API endpoints
@@ -177,6 +187,8 @@ exist after the first start.
 | POST   | `/api/engine/run`                 | Rebuild baselines, rescan events and sync proposals |
 | GET    | `/api/anomalies`                  | List anomalies (filters, highest score first) |
 | GET    | `/api/anomalies/{id}`             | One anomaly with evidence and source event |
+| GET    | `/api/footprints`                 | Entities with known and new edge counts    |
+| GET    | `/api/footprints/{entity_key}`    | One footprint: known edges against new edges |
 | GET    | `/api/proposals`                  | List proposals (default: pending queue)    |
 | GET    | `/api/proposals/{id}`             | One proposal with its audit trail          |
 | GET    | `/api/proposals/{id}/audit`       | Audit trail of one proposal                |
@@ -244,6 +256,9 @@ The flow is:
    | `unusual_process_execution` | kill process; isolate host               |
    | `abnormal_data_transfer`    | block destination; isolate source host   |
    | `unusual_activity_volume`   | suspend user pending review              |
+   | `new_destination`           | block destination; isolate host if high or critical |
+   | `new_process_on_host`       | stop and block the new process           |
+   | `new_login_pair`            | investigate the pair; suspend user if not low |
 
 2. **The analyst decides.** A pending proposal can be approved or rejected.
    A rejection needs a note. The decision records the actor and the time.
@@ -347,6 +362,90 @@ The engine is a full rescan: it rebuilds baselines from all stored events and
 replaces stale findings on each run. This is simple and repeatable. Streaming
 or incremental scoring is planned for a later milestone.
 
+## How Footprint Intelligence works
+
+A **footprint** is the set of normal relationships for one entity, learned
+from the events that are already stored. Three edge kinds are used:
+
+| Edge kind             | Entity | Target                 | Data stored                 |
+|-----------------------|--------|------------------------|-----------------------------|
+| `login_to_host`       | user   | hostname               | first seen, last seen, count |
+| `host_to_destination` | host   | `ip:port`              | first seen, last seen, count, total bytes, port |
+| `host_to_process`     | host   | process name           | first seen, last seen, count |
+
+Each edge is keyed by the entity, the edge kind and the target. Destination
+edges come from network flows, because only the flow row keeps the port.
+Login and process edges come from the security events.
+
+**The threshold rule.** The events are sorted by time and split: the first
+70% of them (`LEARNING_FRACTION = 0.7`) is the learning window, the rest is
+the detection window. An edge is **known** when it appears at least **3**
+times (`KNOWN_EDGE_MIN_OBSERVATIONS`) in the learning window. An edge below
+that count that also appears in the detection window is **new**. Both values
+are constants in `backend/app/engine/footprint.py`.
+
+**What is raised.** One finding per new edge, never one per event:
+
+| Anomaly type         | Meaning                                   | Score and risk |
+|----------------------|-------------------------------------------|----------------|
+| `new_destination`    | Host talks to a new `ip:port`             | 55 to 95. A new destination above 10 MB is `critical`; smaller ones are `medium` or `high`. |
+| `new_process_on_host`| Host starts a process it never started    | 50, `medium` |
+| `new_login_pair`     | User logs in to a host for the first time | 30, `low`; 55, `medium`, when the user or host has another new-edge finding |
+
+The findings are rows in the existing `anomalies` table, so the anomaly list,
+the detail endpoint, the proposal generator and the approval queue work with
+no changes. The proposal rules for the new types are in the table above.
+
+Footprint edges are stored in the `footprint_edges` table and rebuilt on each
+engine run, like baselines. A finding uses a stable dedupe key
+(`footprint:<kind>:<entity>:<target>`), so a repeat run updates the same
+anomaly and keeps the analyst decision. No duplicate findings or proposals
+are created.
+
+`POST /api/engine/run` returns the footprint counts next to the behaviour
+counts:
+
+```json
+{
+  "run_id": "...",
+  "anomalies_found": 6,
+  "baselines_updated": 21,
+  "events_scanned": 551,
+  "proposals_created": 0,
+  "footprint_edges": 23,
+  "footprint_new_edges": 2,
+  "footprint_findings": 2
+}
+```
+
+### List footprints
+
+```bash
+curl http://localhost:8000/api/footprints
+```
+
+Each item has `entity_type`, `entity_key`, `known_edges`, `new_edges`,
+`total_edges` and `last_seen`. Entities with new edges come first.
+
+### Read one footprint
+
+```bash
+curl http://localhost:8000/api/footprints/ws-02
+```
+
+The response is flat and ready for a screen: `entity_type`, `entity_key`,
+`known_count`, `new_count`, `known_edges` and `new_edges`. Each edge has its
+`edge_kind`, `target`, `dst_port`, `status` (`known` or `new`), `count`,
+`learned_count`, `detection_count`, `total_bytes`, `first_seen` and
+`last_seen`. An unknown entity returns 404.
+
+### See the new-edge findings
+
+```bash
+curl 'http://localhost:8000/api/anomalies?anomaly_type=new_destination'
+curl 'http://localhost:8000/api/proposals?status=pending'
+```
+
 ## Run the backend tests
 
 ```bash
@@ -362,7 +461,10 @@ main anomaly rules, reason/evidence content, repeat-run idempotency, API
 filters, detail responses and 404 handling. The approval tests cover the
 proposal rules, proposal creation by the engine, repeat-run safety, approve,
 reject (note required), a second decision returning 409, atomic bulk approve
-and the audit rows written for creation and each decision.
+and the audit rows written for creation and each decision. The footprint
+tests cover edge building for all three kinds, the known/new split, one
+finding per edge, the finding reaching the proposal queue, idempotent repeat
+runs that keep a decision, and the two read endpoints.
 
 ## Run the Flutter client
 
@@ -374,7 +476,7 @@ flutter run -d chrome --dart-define=API_BASE_URL=http://localhost:8000
 ```
 
 The base URL defaults to `http://localhost:8000`, so the `--dart-define` flag
-is optional for local work. The client has two tabs and four screens:
+is optional for local work. The client has three tabs and six screens:
 
 1. **Anomaly list** (tab): severity filter chips, pull-to-refresh, a "rescore"
    button, score and reason for each anomaly.
@@ -384,6 +486,10 @@ is optional for local work. The client has two tabs and four screens:
    and the anomaly it came from. Each card has **Approve** and **Reject**.
    Reject asks for a note. A refused or stale decision shows the API message.
 4. **Proposal detail**: the action, the decision state and the audit trail.
+5. **Footprint** (tab): every entity, with its known edge count and a NEW
+   badge when it has new edges.
+6. **Footprint detail**: the known edges against the new edges, with the edge
+   kind, target, bytes and sighting counts.
 
 There is no login screen. The client sends the label `analyst` in the
 `X-Analyst` header on decisions.
@@ -404,5 +510,7 @@ There is no login screen. The client sends the label `analyst` in the
 - The engine rescans all events on each run; no incremental or streaming mode.
 - Tables are created with `create_all`; migrations come later.
 - CORS is open for local development.
+- Footprint edges are rebuilt from the full event history on each run; the
+  learning window is a fixed 70% split, not a calendar period.
 - Planned next engines: threat intelligence enrichment, correlation, risk
   scoring and response workflow.
