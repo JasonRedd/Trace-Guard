@@ -28,6 +28,8 @@ from sqlalchemy.orm import Session
 
 from ..models import Anomaly, NetworkFlow, SecurityEvent, utcnow
 from .baseline import LOGIN_EVENT_TYPES, PROCESS_EVENT_TYPES, BaselineResult, compute_baselines
+from .candidates import Candidate
+from .footprint import run_footprint
 from .proposals import sync_proposals
 from .scoring import (
     circular_hour_distance,
@@ -49,32 +51,6 @@ FLOW_BYTE_FLOOR = 1_000_000      # ignore flows below 1 MB even if unusual
 FLOW_RATIO_MIN = 4.0             # at least 4x the median flow size
 VOLUME_EXTRA_EVENTS = 4          # spike must add at least 4 events over baseline
 VOLUME_MIN_EVENTS = 8            # ... and reach at least 8 events in one hour
-
-
-@dataclass
-class Candidate:
-    """An anomaly found by the scoring pass, before it is saved."""
-
-    entity_type: str
-    entity_key: str
-    anomaly_type: str
-    score: float
-    reason: str
-    evidence: dict
-    event_id: int | None
-    window_start: datetime | None
-    window_end: datetime | None
-
-    @property
-    def severity(self) -> str:
-        return severity_for_score(self.score)
-
-    @property
-    def dedupe_key(self) -> str:
-        # One anomaly per entity, type and time window. A repeat engine run
-        # updates the same row instead of making duplicates.
-        anchor = self.evidence.get("bucket") or self.event_id or "global"
-        return f"{self.anomaly_type}:{self.entity_type}:{self.entity_key}:{anchor}"
 
 
 def _score(z: float, base: float = 25.0, factor: float = 12.0) -> float:
@@ -374,11 +350,16 @@ def run_engine(db: Session) -> dict:
     events = list(db.scalars(select(SecurityEvent).order_by(SecurityEvent.timestamp)))
     flows = list(db.scalars(select(NetworkFlow).order_by(NetworkFlow.timestamp)))
 
+    # Footprint Intelligence learns the relationship edges, then adds its own
+    # new-edge findings next to the Behaviour Intelligence findings.
+    footprint_edges, footprint_candidates = run_footprint(db, events, flows)
+
     candidates: list[Candidate] = []
     candidates += detect_off_hours_logins(events, baseline_result)
     candidates += detect_unusual_processes(events, baseline_result)
     candidates += detect_abnormal_transfers(flows, baseline_result)
     candidates += detect_event_volume_spikes(events, baseline_result)
+    candidates += footprint_candidates
 
     existing = {a.dedupe_key: a for a in db.scalars(select(Anomaly))}
     seen: set[str] = set()
@@ -419,4 +400,7 @@ def run_engine(db: Session) -> dict:
         "baselines_updated": len(baseline_result.rows),
         "events_scanned": len(events),
         "proposals_created": proposals_created,
+        "footprint_edges": len(footprint_edges),
+        "footprint_new_edges": sum(1 for edge in footprint_edges.values() if edge.is_new),
+        "footprint_findings": len(footprint_candidates),
     }
