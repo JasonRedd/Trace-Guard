@@ -27,6 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import Anomaly, NetworkFlow, SecurityEvent, utcnow
+from .attack_paths import run_attack_paths
 from .baseline import LOGIN_EVENT_TYPES, PROCESS_EVENT_TYPES, BaselineResult, compute_baselines
 from .candidates import Candidate
 from .footprint import run_footprint
@@ -392,6 +393,12 @@ def run_engine(db: Session) -> dict:
     # re-seed), then create the missing pending proposals. An existing
     # proposal keeps its decision, so an approval is never lost on a rescan.
     proposals_created = sync_proposals(db, run_id)
+
+    # Attack Path Intelligence links the saved findings into ordered chains
+    # and gives each chain one containment proposal. It reads the anomalies
+    # of this run only; it does not change any score.
+    attack_paths, path_proposals = run_attack_paths(db, run_id)
+    proposals_created += path_proposals
     db.commit()
 
     return {
@@ -403,4 +410,5 @@ def run_engine(db: Session) -> dict:
         "footprint_edges": len(footprint_edges),
         "footprint_new_edges": sum(1 for edge in footprint_edges.values() if edge.is_new),
         "footprint_findings": len(footprint_candidates),
+        "attack_paths": attack_paths,
     }

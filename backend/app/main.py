@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
 from .api.anomalies import router as anomalies_router
+from .api.attack_paths import router as attack_paths_router
 from .api.footprints import router as footprints_router
 from .api.proposals import router as proposals_router
 from .config import APP_NAME, APP_VERSION
@@ -37,7 +38,9 @@ app = FastAPI(
         "Milestone 1: ingest, storage, Behaviour Intelligence scoring and "
         "anomaly review. Milestone 2: human-in-the-loop approval queue. "
         "Milestone 3: Footprint Intelligence learns the normal relationships "
-        "of each entity and flags new edges. Nothing is contained automatically."
+        "of each entity and flags new edges. Milestone 4: Attack Path "
+        "Intelligence links findings on the same host into an ordered chain "
+        "with MITRE ATT&CK techniques. Nothing is contained automatically."
     ),
     lifespan=lifespan,
 )
@@ -54,6 +57,7 @@ app.include_router(ingest_router)
 app.include_router(anomalies_router)
 app.include_router(proposals_router)
 app.include_router(footprints_router)
+app.include_router(attack_paths_router)
 
 
 @app.get("/", tags=["meta"])
@@ -67,6 +71,7 @@ def root() -> dict:
         "proposals": "/api/proposals?status=pending",
         "audit_recent": "/api/audit/recent",
         "footprints": "/api/footprints",
+        "attack_paths": "/api/attack-paths",
         "ingest": "POST /api/ingest",
         "engine_run": "POST /api/engine/run",
     }
@@ -79,11 +84,11 @@ def health() -> dict:
 
 @app.post("/api/engine/run", response_model=EngineRunResult, tags=["engine"])
 def engine_run(db: Session = Depends(get_db)) -> EngineRunResult:
-    """Rebuild baselines and footprint edges, then rescan all events.
+    """Rebuild baselines, edges and attack paths, then rescan all events.
 
-    Behaviour Intelligence and Footprint Intelligence both run here. This
-    endpoint is also called by the seed script. It is safe to call again;
-    repeat runs update the same anomaly rows.
+    Behaviour Intelligence, Footprint Intelligence and Attack Path
+    Intelligence all run here. This endpoint is also called by the seed
+    script. It is safe to call again; repeat runs update the same rows.
     """
     result = run_engine(db)
     return EngineRunResult(**result)
