@@ -1,4 +1,4 @@
-/// Home shell: two tabs, the anomaly list and the approval queue.
+/// Home shell: three tabs - anomalies, approvals and footprints.
 ///
 /// Both screens keep their own Scaffold, so they look the same whether they
 /// are opened from the tab bar or pushed on top of another screen.
@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import '../api_client.dart';
 import 'anomaly_list_screen.dart';
 import 'approval_queue_screen.dart';
+import 'footprint_list_screen.dart';
 
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key, required this.api});
@@ -30,6 +31,7 @@ class _HomeShellState extends State<HomeShell> {
         children: [
           AnomalyListScreen(api: widget.api),
           ApprovalQueueScreen(api: widget.api),
+          FootprintListScreen(api: widget.api),
         ],
       ),
       bottomNavigationBar: NavigationBar(
@@ -45,6 +47,11 @@ class _HomeShellState extends State<HomeShell> {
             icon: Icon(Icons.fact_check_outlined),
             selectedIcon: Icon(Icons.fact_check),
             label: 'Approvals',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.fingerprint_outlined),
+            selectedIcon: Icon(Icons.fingerprint),
+            label: 'Footprint',
           ),
         ],
       ),

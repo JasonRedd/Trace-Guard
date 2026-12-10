@@ -1,8 +1,8 @@
-/// TRACEGUARD Flutter client, Milestone 2.
+/// TRACEGUARD Flutter client, Milestone 3.
 ///
-/// Tabs for the anomaly list and the approval queue. The queue can approve or
-/// reject a proposed containment action, and every proposal has an audit
-/// trail. Nothing is executed automatically.
+/// Tabs for the anomaly list, the approval queue and the footprint view. The
+/// queue can approve or reject a proposed containment action, and every
+/// proposal has an audit trail. Nothing is executed automatically.
 library;
 
 import 'package:flutter/material.dart';
