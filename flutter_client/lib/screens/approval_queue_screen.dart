@@ -1,7 +1,9 @@
-/// Approval queue: pending containment actions with approve and reject.
+/// Approval queue: proposed containment actions and their execution state.
 ///
-/// The queue shows what the engine proposed. Nothing is executed here. A
-/// decision only records the analyst's choice and appends an audit row.
+/// The queue shows what the engine proposed. Approving records the decision
+/// and adds an audit row; it never runs the action. An approved proposal gets
+/// a Run action button, and the card then shows the stored result (dry run,
+/// done or failed) with its message. The executor is simulated.
 library;
 
 import 'package:flutter/material.dart';
@@ -23,16 +25,25 @@ class ApprovalQueueScreen extends StatefulWidget {
 class _ApprovalQueueScreenState extends State<ApprovalQueueScreen> {
   late Future<List<ProposedAction>> _future;
   int? _busyId;
+  String _filter = 'pending';
 
   @override
   void initState() {
     super.initState();
-    _future = widget.api.fetchProposals();
+    _future = widget.api.fetchProposals(status: _filter);
   }
 
   void _reload() {
     setState(() {
-      _future = widget.api.fetchProposals();
+      _future = widget.api.fetchProposals(status: _filter);
+    });
+  }
+
+  void _setFilter(String filter) {
+    if (_filter == filter) return;
+    setState(() {
+      _filter = filter;
+      _future = widget.api.fetchProposals(status: filter);
     });
   }
 
@@ -72,6 +83,31 @@ class _ApprovalQueueScreenState extends State<ApprovalQueueScreen> {
     }
   }
 
+  Future<void> _execute(ProposedAction proposal) async {
+    setState(() => _busyId = proposal.id);
+    try {
+      final execution = await widget.api.executeProposal(proposal.id);
+      if (!mounted) return;
+      // Show the card after it runs, so the result stays visible.
+      setState(() {
+        _filter = 'all';
+        _future = widget.api.fetchProposals(status: 'all');
+      });
+      _showMessage(
+        execution.success
+            ? '${execution.dryRun ? "Dry run" : "Simulated run"} done: '
+                '${execution.message}'
+            : 'Execution failed: ${execution.message}',
+      );
+    } catch (error) {
+      if (!mounted) return;
+      _showMessage('Could not execute: $error');
+      _reload();
+    } finally {
+      if (mounted) setState(() => _busyId = null);
+    }
+  }
+
   void _showMessage(String message) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message)),
@@ -102,48 +138,106 @@ class _ApprovalQueueScreenState extends State<ApprovalQueueScreen> {
           ),
         ],
       ),
-      body: FutureBuilder<List<ProposedAction>>(
-        future: _future,
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          if (snapshot.hasError) {
-            return _QueueError(message: '${snapshot.error}', onRetry: _reload);
-          }
-          final proposals = snapshot.data ?? const <ProposedAction>[];
-          if (proposals.isEmpty) {
-            return const Center(
-              child: Padding(
-                padding: EdgeInsets.all(24),
-                child: Text('No pending proposals. The queue is clear.'),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+            child: Row(
+              children: [
+                _FilterChip(
+                  label: 'Pending',
+                  selected: _filter == 'pending',
+                  onTap: () => _setFilter('pending'),
+                ),
+                const SizedBox(width: 8),
+                _FilterChip(
+                  label: 'Approved',
+                  selected: _filter == 'approved',
+                  onTap: () => _setFilter('approved'),
+                ),
+                const SizedBox(width: 8),
+                _FilterChip(
+                  label: 'All',
+                  selected: _filter == 'all',
+                  onTap: () => _setFilter('all'),
+                ),
+              ],
+            ),
+          ),
+          Expanded(child: _buildList()),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildList() {
+    return FutureBuilder<List<ProposedAction>>(
+      future: _future,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (snapshot.hasError) {
+          return _QueueError(message: '${snapshot.error}', onRetry: _reload);
+        }
+        final proposals = snapshot.data ?? const <ProposedAction>[];
+        if (proposals.isEmpty) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                _filter == 'pending'
+                    ? 'No pending proposals. The queue is clear.'
+                    : 'No proposals in this view.',
               ),
-            );
-          }
-          return RefreshIndicator(
-            onRefresh: () async {
-              final future = widget.api.fetchProposals();
-              setState(() => _future = future);
-              await future;
-            },
-            child: ListView.separated(
-              padding: const EdgeInsets.all(12),
-              itemCount: proposals.length,
-              separatorBuilder: (_, __) => const SizedBox(height: 8),
-              itemBuilder: (context, index) {
-                final proposal = proposals[index];
-                return _ProposalCard(
-                  proposal: proposal,
-                  busy: _busyId == proposal.id,
-                  onTap: () => _openDetail(proposal),
-                  onApprove: () => _approve(proposal),
-                  onReject: () => _reject(proposal),
-                );
-              },
             ),
           );
-        },
-      ),
+        }
+        return RefreshIndicator(
+          onRefresh: () async {
+            final future = widget.api.fetchProposals(status: _filter);
+            setState(() => _future = future);
+            await future;
+          },
+          child: ListView.separated(
+            padding: const EdgeInsets.all(12),
+            itemCount: proposals.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 8),
+            itemBuilder: (context, index) {
+              final proposal = proposals[index];
+              return _ProposalCard(
+                proposal: proposal,
+                busy: _busyId == proposal.id,
+                onTap: () => _openDetail(proposal),
+                onApprove: () => _approve(proposal),
+                onReject: () => _reject(proposal),
+                onExecute: () => _execute(proposal),
+              );
+            },
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _FilterChip extends StatelessWidget {
+  const _FilterChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return ChoiceChip(
+      label: Text(label),
+      selected: selected,
+      onSelected: (_) => onTap(),
     );
   }
 }
@@ -155,6 +249,7 @@ class _ProposalCard extends StatelessWidget {
     required this.onTap,
     required this.onApprove,
     required this.onReject,
+    required this.onExecute,
   });
 
   final ProposedAction proposal;
@@ -162,6 +257,7 @@ class _ProposalCard extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback onApprove;
   final VoidCallback onReject;
+  final VoidCallback onExecute;
 
   @override
   Widget build(BuildContext context) {
@@ -222,6 +318,8 @@ class _ProposalCard extends StatelessWidget {
                 'Anomaly #${proposal.anomalyId} - ${formatTimestamp(proposal.createdAt)}',
                 style: Theme.of(context).textTheme.labelSmall,
               ),
+              const SizedBox(height: 8),
+              _StatusRow(proposal: proposal),
               const SizedBox(height: 10),
               if (busy)
                 const Padding(
@@ -229,25 +327,107 @@ class _ProposalCard extends StatelessWidget {
                   child: LinearProgressIndicator(),
                 )
               else
-                Row(
-                  children: [
-                    FilledButton.icon(
-                      onPressed: onApprove,
-                      icon: const Icon(Icons.check, size: 18),
-                      label: const Text('Approve'),
-                    ),
-                    const SizedBox(width: 8),
-                    OutlinedButton.icon(
-                      onPressed: onReject,
-                      icon: const Icon(Icons.close, size: 18),
-                      label: const Text('Reject'),
-                    ),
-                  ],
-                ),
+                _actions(),
             ],
           ),
         ),
       ),
+    );
+  }
+
+  Widget _actions() {
+    if (proposal.isApproved) {
+      return Row(
+        children: [
+          FilledButton.icon(
+            onPressed: onExecute,
+            icon: const Icon(Icons.play_arrow, size: 18),
+            label: const Text('Run action'),
+          ),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text(
+              'Simulated. Nothing real is changed.',
+              style: TextStyle(fontSize: 11),
+            ),
+          ),
+        ],
+      );
+    }
+    if (proposal.status == 'pending') {
+      return Row(
+        children: [
+          FilledButton.icon(
+            onPressed: onApprove,
+            icon: const Icon(Icons.check, size: 18),
+            label: const Text('Approve'),
+          ),
+          const SizedBox(width: 8),
+          OutlinedButton.icon(
+            onPressed: onReject,
+            icon: const Icon(Icons.close, size: 18),
+            label: const Text('Reject'),
+          ),
+        ],
+      );
+    }
+    return const SizedBox.shrink();
+  }
+}
+
+/// Decision state plus the execution state and its message.
+class _StatusRow extends StatelessWidget {
+  const _StatusRow({required this.proposal});
+
+  final ProposedAction proposal;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = proposal.executionStatus;
+    final IconData icon;
+    final Color color;
+    if (state == 'failed') {
+      icon = Icons.error_outline;
+      color = const Color(0xFFB3261E);
+    } else if (state == 'succeeded') {
+      icon = Icons.verified_outlined;
+      color = const Color(0xFF2E7D32);
+    } else if (state == 'running') {
+      icon = Icons.hourglass_top;
+      color = const Color(0xFFB26B00);
+    } else {
+      icon = Icons.pending_outlined;
+      color = const Color(0xFF5F6368);
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text(
+              'Decision: ${proposal.status}',
+              style: Theme.of(context).textTheme.labelSmall,
+            ),
+            const SizedBox(width: 12),
+            Icon(icon, size: 15, color: color),
+            const SizedBox(width: 4),
+            Text(
+              'Execution: ${proposal.executionLabel}',
+              style: TextStyle(fontSize: 12, color: color, fontWeight: FontWeight.w600),
+            ),
+          ],
+        ),
+        if (proposal.executionMessage != null &&
+            proposal.executionMessage!.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              proposal.executionMessage!,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+      ],
     );
   }
 }
