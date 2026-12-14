@@ -148,6 +148,11 @@ class ProposalOut(BaseModel):
     decided_at: datetime | None
     note: str | None
     created_at: datetime
+    # Cached execution state (Milestone 5). Null means "not run".
+    execution_status: str | None = None
+    execution_message: str | None = None
+    execution_dry_run: bool | None = None
+    execution_at: datetime | None = None
 
 
 class ProposalAuditOut(BaseModel):
@@ -247,9 +252,16 @@ class AttackPathDetailOut(AttackPathSummaryOut):
 
 
 class ApproveIn(BaseModel):
-    """Optional analyst note for an approval."""
+    """Optional analyst note for an approval.
+
+    ``execute`` is off by default. When it is true, the proposal is approved
+    and then run in the same request. The default keeps the two steps
+    separate, so the analyst always sees the decision first.
+    """
 
     note: str | None = Field(default=None, max_length=2000)
+    execute: bool = False
+    dry_run: bool | None = None
 
 
 class RejectIn(BaseModel):
@@ -276,3 +288,70 @@ class BulkApproveIn(BaseModel):
 class BulkApproveOut(BaseModel):
     approved: int
     proposal_ids: list[int]
+
+
+class ExecuteIn(BaseModel):
+    """Optional mode for one execution request.
+
+    ``dry_run`` follows ``EXECUTION_DRY_RUN`` when it is null.
+    """
+
+    dry_run: bool | None = None
+
+
+class ExecutionOut(BaseModel):
+    """One stored execution of one proposal."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    proposal_id: int
+    action_type: str
+    target: str
+    approved_by: str | None
+    executed_by: str
+    dry_run: bool
+    status: str  # running / succeeded / failed
+    success: bool
+    message: str
+    details: dict[str, Any] = Field(default_factory=dict)
+    error: str | None
+    started_at: datetime
+    finished_at: datetime | None
+    created_at: datetime
+
+
+class ExecutionResultOut(ExecutionOut):
+    """An execution plus the flag that says the result was stored earlier."""
+
+    already_executed: bool = False
+
+
+class ExecutionAuditOut(BaseModel):
+    """One immutable row from the execution audit trail."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    execution_id: int
+    proposal_id: int
+    action_type: str
+    target: str
+    event: str
+    actor: str
+    approved_by: str | None
+    dry_run: bool
+    success: bool | None
+    message: str | None
+    created_at: datetime
+
+
+class ProposalExecutionOut(BaseModel):
+    """The execution state of one proposal and its audit rows."""
+
+    proposal_id: int
+    proposal_status: str
+    executed: bool
+    dry_run_default: bool
+    execution: ExecutionOut | None = None
+    audit: list[ExecutionAuditOut] = Field(default_factory=list)
