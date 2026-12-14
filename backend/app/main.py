@@ -11,8 +11,10 @@ from sqlalchemy.orm import Session
 
 from .api.anomalies import router as anomalies_router
 from .api.attack_paths import router as attack_paths_router
+from .api.executions import router as executions_router
 from .api.footprints import router as footprints_router
 from .api.proposals import router as proposals_router
+from .api.reports import router as reports_router
 from .config import APP_NAME, APP_VERSION
 from .database import Base, engine, get_db
 from .engine import run_engine
@@ -40,7 +42,10 @@ app = FastAPI(
         "Milestone 3: Footprint Intelligence learns the normal relationships "
         "of each entity and flags new edges. Milestone 4: Attack Path "
         "Intelligence links findings on the same host into an ordered chain "
-        "with MITRE ATT&CK techniques. Nothing is contained automatically."
+        "with MITRE ATT&CK techniques. Milestone 5: an approved action runs "
+        "through a simulated executor, every run is written to an immutable "
+        "audit log, and one incident report sums up the whole case. The "
+        "executor is simulated: no real host, account or firewall changes."
     ),
     lifespan=lifespan,
 )
@@ -58,6 +63,8 @@ app.include_router(anomalies_router)
 app.include_router(proposals_router)
 app.include_router(footprints_router)
 app.include_router(attack_paths_router)
+app.include_router(executions_router)
+app.include_router(reports_router)
 
 
 @app.get("/", tags=["meta"])
@@ -72,6 +79,9 @@ def root() -> dict:
         "audit_recent": "/api/audit/recent",
         "footprints": "/api/footprints",
         "attack_paths": "/api/attack-paths",
+        "executions": "/api/executions",
+        "incident_report": "/api/reports/incident",
+        "incident_markdown": "/api/reports/incident.md",
         "ingest": "POST /api/ingest",
         "engine_run": "POST /api/engine/run",
     }

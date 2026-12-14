@@ -1,9 +1,10 @@
-/// TRACEGUARD Flutter client, Milestone 4.
+/// TRACEGUARD Flutter client, Milestone 5.
 ///
-/// Tabs for the anomaly list, the approval queue, the footprint view and the
-/// attack paths. The queue can approve or reject a proposed containment
-/// action, and every proposal has an audit trail. An attack path draws its
-/// chain as a vertical timeline. Nothing is executed automatically.
+/// Tabs for the anomaly list, the approval queue, the footprint view, the
+/// attack paths and the incident report. The queue can approve or reject a
+/// proposed containment action, and an approved action has a Run button that
+/// shows its stored result. An attack path draws its chain as a vertical
+/// timeline. Nothing runs by itself, and the executor is simulated.
 library;
 
 import 'package:flutter/material.dart';
