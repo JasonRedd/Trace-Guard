@@ -29,11 +29,13 @@ from .database import Base, SessionLocal, engine
 from .engine import run_engine
 from .ingest import store_events
 from .models import (
+    ActionExecution,
     Anomaly,
     Asset,
     AttackPath,
     AttackPathStep,
     BehaviourBaseline,
+    ExecutionAudit,
     FootprintEdge,
     NetworkFlow,
     ProposalAudit,
@@ -290,6 +292,8 @@ def build_demo_events() -> list[EventIn]:
 def reset_database(db: Session) -> None:
     """Delete all rows, in foreign-key-safe order."""
     for model in (
+        ExecutionAudit,
+        ActionExecution,
         ProposalAudit,
         ProposedAction,
         AttackPathStep,
