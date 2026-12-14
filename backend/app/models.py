@@ -12,12 +12,15 @@ Tables:
   attack_path_steps - one ordered finding inside one attack path
   proposed_actions  - containment actions waiting for an analyst decision
   proposal_audit    - immutable log of every proposal state change
+  action_executions - one simulated run of one approved action
+  execution_audit   - immutable log of every execution attempt
 """
 
 from datetime import datetime, timezone
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     DateTime,
     Float,
     ForeignKey,
@@ -295,6 +298,12 @@ class ProposedAction(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     note: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    # Cached copy of the execution state, so the approval queue can show it
+    # without a join. The immutable record stays in action_executions.
+    execution_status: Mapped[str | None] = mapped_column(String(16), index=True)
+    execution_message: Mapped[str | None] = mapped_column(Text)
+    execution_dry_run: Mapped[bool | None] = mapped_column(Boolean)
+    execution_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (Index("ix_proposed_actions_status_created", "status", "created_at"),)
 
@@ -315,4 +324,59 @@ class ProposalAudit(Base):
     to_status: Mapped[str] = mapped_column(String(16))
     actor: Mapped[str] = mapped_column(String(128), default="analyst")
     note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class ActionExecution(Base):
+    """One execution of one approved action.
+
+    ``proposal_id`` is unique, so an approved proposal can run exactly once.
+    A second request reads this row and returns the stored result instead of
+    running the action again. The executor is always simulated in this
+    milestone; ``dry_run`` says whether the simulation was treated as a plan
+    (nothing would change) or as the closest thing to a real run.
+    """
+
+    __tablename__ = "action_executions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    proposal_id: Mapped[int] = mapped_column(
+        ForeignKey("proposed_actions.id"), unique=True, index=True
+    )
+    action_type: Mapped[str] = mapped_column(String(64), index=True)
+    target: Mapped[str] = mapped_column(String(256))
+    approved_by: Mapped[str | None] = mapped_column(String(128))
+    executed_by: Mapped[str] = mapped_column(String(128), default="analyst")
+    dry_run: Mapped[bool] = mapped_column(Boolean, default=True)
+    # running / succeeded / failed
+    status: Mapped[str] = mapped_column(String(16), default="running", index=True)
+    success: Mapped[bool] = mapped_column(Boolean, default=False)
+    message: Mapped[str] = mapped_column(Text, default="")
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str | None] = mapped_column(Text)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class ExecutionAudit(Base):
+    """Immutable audit row for one execution event.
+
+    Rows are only inserted: one when the run starts and one when it ends, with
+    the result and the message. Nothing in the API updates or deletes them.
+    """
+
+    __tablename__ = "execution_audit"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    execution_id: Mapped[int] = mapped_column(ForeignKey("action_executions.id"), index=True)
+    proposal_id: Mapped[int] = mapped_column(ForeignKey("proposed_actions.id"), index=True)
+    action_type: Mapped[str] = mapped_column(String(64))
+    target: Mapped[str] = mapped_column(String(256))
+    event: Mapped[str] = mapped_column(String(16))  # started / succeeded / failed
+    actor: Mapped[str] = mapped_column(String(128), default="analyst")
+    approved_by: Mapped[str | None] = mapped_column(String(128))
+    dry_run: Mapped[bool] = mapped_column(Boolean, default=True)
+    success: Mapped[bool | None] = mapped_column(Boolean)
+    message: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
