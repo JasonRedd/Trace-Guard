@@ -65,6 +65,10 @@ class ProposedAction {
     required this.decidedAt,
     required this.note,
     required this.createdAt,
+    required this.executionStatus,
+    required this.executionMessage,
+    required this.executionDryRun,
+    required this.executionAt,
   });
 
   final int id;
@@ -78,6 +82,15 @@ class ProposedAction {
   final DateTime? decidedAt;
   final String? note;
   final DateTime createdAt;
+
+  /// Null until the action has run. Then running, succeeded or failed.
+  final String? executionStatus;
+  final String? executionMessage;
+  final bool? executionDryRun;
+  final DateTime? executionAt;
+
+  bool get isApproved => status == 'approved';
+  bool get hasRun => executionStatus != null;
 
   factory ProposedAction.fromJson(Map<String, dynamic> json) {
     return ProposedAction(
@@ -94,7 +107,21 @@ class ProposedAction {
       createdAt:
           DateTime.tryParse((json['created_at'] ?? '') as String)?.toLocal() ??
               DateTime.now(),
+      executionStatus: json['execution_status'] as String?,
+      executionMessage: json['execution_message'] as String?,
+      executionDryRun: json['execution_dry_run'] as bool?,
+      executionAt: DateTime.tryParse((json['execution_at'] ?? '') as String)?.toLocal(),
     );
+  }
+
+  /// Short execution label for the queue: not run, dry run, done, failed.
+  String get executionLabel {
+    final state = executionStatus;
+    if (state == null) return 'Not run';
+    if (state == 'failed') return 'Failed';
+    if (state == 'running') return 'Running';
+    if (executionDryRun == true) return 'Dry run done';
+    return 'Done';
   }
 
   /// Human-readable label for the action type.
@@ -434,6 +461,296 @@ class AnomalyDetail {
       relatedEvents: related is List
           ? related.whereType<Map<String, dynamic>>().toList()
           : const [],
+    );
+  }
+}
+
+/// One run of one approved action, from the execution endpoints.
+class ActionExecution {
+  const ActionExecution({
+    required this.id,
+    required this.proposalId,
+    required this.actionType,
+    required this.target,
+    required this.approvedBy,
+    required this.executedBy,
+    required this.dryRun,
+    required this.status,
+    required this.success,
+    required this.message,
+    required this.error,
+    required this.startedAt,
+    required this.finishedAt,
+  });
+
+  final int id;
+  final int proposalId;
+  final String actionType;
+  final String target;
+  final String? approvedBy;
+  final String executedBy;
+  final bool dryRun;
+  final String status;
+  final bool success;
+  final String message;
+  final String? error;
+  final DateTime? startedAt;
+  final DateTime? finishedAt;
+
+  factory ActionExecution.fromJson(Map<String, dynamic> json) {
+    return ActionExecution(
+      id: (json['id'] as num?)?.toInt() ?? 0,
+      proposalId: (json['proposal_id'] as num?)?.toInt() ?? 0,
+      actionType: (json['action_type'] ?? '') as String,
+      target: (json['target'] ?? '') as String,
+      approvedBy: json['approved_by'] as String?,
+      executedBy: (json['executed_by'] ?? 'analyst') as String,
+      dryRun: (json['dry_run'] as bool?) ?? true,
+      status: (json['status'] ?? 'running') as String,
+      success: (json['success'] as bool?) ?? false,
+      message: (json['message'] ?? '') as String,
+      error: json['error'] as String?,
+      startedAt: DateTime.tryParse((json['started_at'] ?? '') as String)?.toLocal(),
+      finishedAt: DateTime.tryParse((json['finished_at'] ?? '') as String)?.toLocal(),
+    );
+  }
+}
+
+/// One immutable row from the execution audit trail.
+class ExecutionAuditEntry {
+  const ExecutionAuditEntry({
+    required this.id,
+    required this.event,
+    required this.actor,
+    required this.dryRun,
+    required this.success,
+    required this.message,
+    required this.createdAt,
+  });
+
+  final int id;
+  final String event;
+  final String actor;
+  final bool dryRun;
+  final bool? success;
+  final String? message;
+  final DateTime createdAt;
+
+  factory ExecutionAuditEntry.fromJson(Map<String, dynamic> json) {
+    return ExecutionAuditEntry(
+      id: (json['id'] as num?)?.toInt() ?? 0,
+      event: (json['event'] ?? '') as String,
+      actor: (json['actor'] ?? 'analyst') as String,
+      dryRun: (json['dry_run'] as bool?) ?? true,
+      success: json['success'] as bool?,
+      message: json['message'] as String?,
+      createdAt:
+          DateTime.tryParse((json['created_at'] ?? '') as String)?.toLocal() ??
+              DateTime.now(),
+    );
+  }
+}
+
+/// The execution state of one proposal and its audit rows.
+class ProposalExecutionState {
+  const ProposalExecutionState({
+    required this.proposalId,
+    required this.proposalStatus,
+    required this.executed,
+    required this.dryRunDefault,
+    required this.execution,
+    required this.audit,
+  });
+
+  final int proposalId;
+  final String proposalStatus;
+  final bool executed;
+  final bool dryRunDefault;
+  final ActionExecution? execution;
+  final List<ExecutionAuditEntry> audit;
+
+  factory ProposalExecutionState.fromJson(Map<String, dynamic> json) {
+    final audit = json['audit'];
+    return ProposalExecutionState(
+      proposalId: (json['proposal_id'] as num?)?.toInt() ?? 0,
+      proposalStatus: (json['proposal_status'] ?? '') as String,
+      executed: (json['executed'] as bool?) ?? false,
+      dryRunDefault: (json['dry_run_default'] as bool?) ?? true,
+      execution: json['execution'] is Map<String, dynamic>
+          ? ActionExecution.fromJson(json['execution'] as Map<String, dynamic>)
+          : null,
+      audit: audit is List
+          ? audit
+              .whereType<Map<String, dynamic>>()
+              .map(ExecutionAuditEntry.fromJson)
+              .toList()
+          : const [],
+    );
+  }
+}
+
+/// One attack path inside the incident report, with its steps.
+class ReportPath {
+  const ReportPath({
+    required this.title,
+    required this.severity,
+    required this.riskScore,
+    required this.hostname,
+    required this.stepCount,
+    required this.startTime,
+    required this.endTime,
+    required this.steps,
+  });
+
+  final String title;
+  final String severity;
+  final double riskScore;
+  final String? hostname;
+  final int stepCount;
+  final DateTime startTime;
+  final DateTime endTime;
+  final List<AttackPathStep> steps;
+
+  factory ReportPath.fromJson(Map<String, dynamic> json) {
+    final steps = json['steps'];
+    return ReportPath(
+      title: (json['title'] ?? '') as String,
+      severity: (json['severity'] ?? 'low') as String,
+      riskScore: (json['risk_score'] as num?)?.toDouble() ?? 0,
+      hostname: json['hostname'] as String?,
+      stepCount: (json['step_count'] as num?)?.toInt() ?? 0,
+      startTime:
+          DateTime.tryParse((json['start_time'] ?? '') as String)?.toLocal() ??
+              DateTime.now(),
+      endTime:
+          DateTime.tryParse((json['end_time'] ?? '') as String)?.toLocal() ??
+              DateTime.now(),
+      steps: steps is List
+          ? steps
+              .whereType<Map<String, dynamic>>()
+              .map(AttackPathStep.fromJson)
+              .toList()
+          : const <AttackPathStep>[],
+    );
+  }
+}
+
+/// One row of the audit trail in the incident report.
+class ReportAuditEntry {
+  const ReportAuditEntry({
+    required this.time,
+    required this.kind,
+    required this.proposalId,
+    required this.actor,
+    required this.action,
+    required this.detail,
+  });
+
+  final DateTime time;
+  final String kind;
+  final int proposalId;
+  final String actor;
+  final String action;
+  final String? detail;
+
+  factory ReportAuditEntry.fromJson(Map<String, dynamic> json) {
+    return ReportAuditEntry(
+      time: DateTime.tryParse((json['time'] ?? '') as String)?.toLocal() ??
+          DateTime.now(),
+      kind: (json['kind'] ?? '') as String,
+      proposalId: (json['proposal_id'] as num?)?.toInt() ?? 0,
+      actor: (json['actor'] ?? '') as String,
+      action: (json['action'] ?? '') as String,
+      detail: json['detail'] as String?,
+    );
+  }
+}
+
+/// The incident report from `GET /api/reports/incident`.
+class IncidentReport {
+  const IncidentReport({
+    required this.title,
+    required this.generatedAt,
+    required this.summary,
+    required this.startTime,
+    required this.endTime,
+    required this.counts,
+    required this.decisionCounts,
+    required this.executionCounts,
+    required this.bySeverity,
+    required this.byType,
+    required this.paths,
+    required this.auditTrail,
+    required this.executions,
+  });
+
+  final String title;
+  final DateTime generatedAt;
+  final String summary;
+  final DateTime? startTime;
+  final DateTime? endTime;
+  final Map<String, int> counts;
+  final Map<String, int> decisionCounts;
+  final Map<String, int> executionCounts;
+  final Map<String, int> bySeverity;
+  final Map<String, int> byType;
+  final List<ReportPath> paths;
+  final List<ReportAuditEntry> auditTrail;
+  final List<ActionExecution> executions;
+
+  factory IncidentReport.fromJson(Map<String, dynamic> json) {
+    Map<String, int> ints(dynamic value) {
+      if (value is! Map) return const {};
+      return value.map(
+        (key, item) => MapEntry('$key', (item as num?)?.toInt() ?? 0),
+      );
+    }
+
+    final range = json['time_range'];
+    final anomalies = json['anomalies'];
+    final paths = json['attack_paths'];
+    final trail = json['audit_trail'];
+    final executions = json['executions'];
+
+    return IncidentReport(
+      title: (json['title'] ?? 'Incident report') as String,
+      generatedAt:
+          DateTime.tryParse((json['generated_at'] ?? '') as String)?.toLocal() ??
+              DateTime.now(),
+      summary: (json['summary'] ?? '') as String,
+      startTime: range is Map<String, dynamic>
+          ? DateTime.tryParse((range['start'] ?? '') as String)?.toLocal()
+          : null,
+      endTime: range is Map<String, dynamic>
+          ? DateTime.tryParse((range['end'] ?? '') as String)?.toLocal()
+          : null,
+      counts: ints(json['counts']),
+      decisionCounts: ints(json['decision_counts']),
+      executionCounts: ints(json['execution_counts']),
+      bySeverity: anomalies is Map<String, dynamic>
+          ? ints(anomalies['by_severity'])
+          : const {},
+      byType: anomalies is Map<String, dynamic>
+          ? ints(anomalies['by_type'])
+          : const {},
+      paths: paths is List
+          ? paths
+              .whereType<Map<String, dynamic>>()
+              .map(ReportPath.fromJson)
+              .toList()
+          : const <ReportPath>[],
+      auditTrail: trail is List
+          ? trail
+              .whereType<Map<String, dynamic>>()
+              .map(ReportAuditEntry.fromJson)
+              .toList()
+          : const <ReportAuditEntry>[],
+      executions: executions is List
+          ? executions
+              .whereType<Map<String, dynamic>>()
+              .map(ActionExecution.fromJson)
+              .toList()
+          : const <ActionExecution>[],
     );
   }
 }
