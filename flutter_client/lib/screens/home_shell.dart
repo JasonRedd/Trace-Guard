@@ -1,7 +1,7 @@
-/// Home shell: four tabs - anomalies, approvals, footprints and paths.
+/// Home shell: five tabs - anomalies, approvals, footprints, paths, report.
 ///
-/// Both screens keep their own Scaffold, so they look the same whether they
-/// are opened from the tab bar or pushed on top of another screen.
+/// Each screen keeps its own Scaffold, so it looks the same whether it is
+/// opened from the tab bar or pushed on top of another screen.
 library;
 
 import 'package:flutter/material.dart';
@@ -11,6 +11,7 @@ import 'anomaly_list_screen.dart';
 import 'approval_queue_screen.dart';
 import 'attack_path_list_screen.dart';
 import 'footprint_list_screen.dart';
+import 'report_screen.dart';
 
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key, required this.api});
@@ -23,6 +24,7 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
+  int _reportToken = 0;
 
   @override
   Widget build(BuildContext context) {
@@ -34,11 +36,16 @@ class _HomeShellState extends State<HomeShell> {
           ApprovalQueueScreen(api: widget.api),
           FootprintListScreen(api: widget.api),
           AttackPathListScreen(api: widget.api),
+          ReportScreen(api: widget.api, refreshToken: _reportToken),
         ],
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
-        onDestinationSelected: (index) => setState(() => _index = index),
+        onDestinationSelected: (index) => setState(() {
+          _index = index;
+          // Opening the report refreshes it, so a new execution shows up.
+          if (index == 4) _reportToken++;
+        }),
         destinations: const [
           NavigationDestination(
             icon: Icon(Icons.warning_amber_outlined),
@@ -59,6 +66,11 @@ class _HomeShellState extends State<HomeShell> {
             icon: Icon(Icons.route_outlined),
             selectedIcon: Icon(Icons.route),
             label: 'Paths',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.description_outlined),
+            selectedIcon: Icon(Icons.description),
+            label: 'Report',
           ),
         ],
       ),
