@@ -4,18 +4,21 @@ TRACEGUARD is a cybersecurity intelligence and threat-investigation platform.
 It collects normalized security events, learns what is normal for each entity,
 and flags activity that deviates from that normal.
 
-**Milestone 4 of 5: Attack Path Intelligence.**
+**Milestone 5 of 5: action execution, the execution audit trail and the
+incident report.**
 Milestone 1 detects and explains. Milestone 2 adds proposed containment
 actions, analyst decisions and an immutable audit trail. Milestone 3 learns
 the normal relationships of each entity and flags relationships it has never
 seen before. Milestone 4 links the findings into ordered attack paths and maps
-each step to a MITRE ATT&CK technique. Nothing is contained automatically: an
-analyst must approve or reject every proposal.
+each step to a MITRE ATT&CK technique. Milestone 5 runs an approved action
+through a simulated executor, writes every run to an immutable audit log, and
+builds one incident report. The executor is simulated: it changes no real
+host, account or firewall.
 
 Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
 **V. Murari** (UID 111724016044).
 
-## What the project includes (Milestones 1 to 4)
+## What the project includes (Milestones 1 to 5)
 
 - Event ingest API that accepts one event or a list of normalized JSON events.
 - PostgreSQL storage for assets, users, network flows, security events,
@@ -32,9 +35,15 @@ Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
   pending containment actions (no LLM, no external call).
 - Approval API with list, detail, approve, reject, bulk approve and an
   immutable audit trail.
+- Action execution: an approved proposal runs once through a simulated
+  executor, with a dry-run mode that is on by default.
+- Execution audit trail: every attempt writes append-only rows with the
+  proposal, action, target, approver, mode, result, message and time.
+- Incident report as JSON and as a plain Markdown document, built from the
+  current data.
 - Flutter client with an anomaly list, an anomaly detail screen, an approval
-  queue, a proposal audit trail view, a footprint screen and an attack path
-  timeline.
+  queue with execution state, a proposal audit trail view, a footprint
+  screen, an attack path timeline and a report screen.
 - Demo seed data so the app is never empty.
 
 ## Folder layout
@@ -50,9 +59,11 @@ Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
 │   │   ├── main.py           FastAPI app, health and engine-run endpoint
 │   │   ├── config.py         settings from environment variables
 │   │   ├── database.py       SQLAlchemy engine and session
-│   │   ├── models.py         assets, users, flows, events, baselines, anomalies, paths
+│   │   ├── models.py         assets, users, flows, events, baselines, anomalies, paths, executions
 │   │   ├── schemas.py        normalized event contract and API responses
 │   │   ├── ingest.py         POST /api/ingest and entity upsert
+│   │   ├── execution.py      executor interface, simulated executor, run-once guard
+│   │   ├── reports.py        incident report JSON and its Markdown version
 │   │   ├── seed.py           demo data generator (python -m app.seed)
 │   │   ├── engine/
 │   │   │   ├── baseline.py   learns median/MAD per entity and metric
@@ -67,8 +78,10 @@ Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
 │   │       ├── anomalies.py  GET /api/anomalies and detail endpoint
 │   │       ├── footprints.py footprint summary and detail endpoints
 │   │       ├── attack_paths.py attack path list and detail endpoints
+│   │       ├── executions.py execution, execution state and recent executions
+│   │       ├── reports.py    incident report, JSON and Markdown
 │   │       └── proposals.py  approval queue, decisions and audit trail
-│   └── tests/                53 pytest tests (ingest, engine, API, approvals, footprint, paths)
+│   └── tests/                67 pytest tests (ingest, engine, API, approvals, footprint, paths, execution, report)
 └── flutter_client/
     ├── pubspec.yaml
     ├── web/index.html
@@ -86,7 +99,8 @@ Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
             ├── footprint_list_screen.dart
             ├── footprint_detail_screen.dart
             ├── attack_path_list_screen.dart
-            └── attack_path_detail_screen.dart
+            ├── attack_path_detail_screen.dart
+            └── report_screen.dart        incident report
 ```
 
 ## Requirements
@@ -201,6 +215,11 @@ pending proposals exist after the first start.
 | GET    | `/api/footprints/{entity_key}`    | One footprint: known edges against new edges |
 | GET    | `/api/attack-paths`               | Linked attack paths, highest risk first |
 | GET    | `/api/attack-paths/{id}`          | One path with its ordered steps and techniques |
+| POST   | `/api/proposals/{id}/execute`     | Run one approved proposal exactly once |
+| GET    | `/api/proposals/{id}/execution`   | Execution state and audit rows of one proposal |
+| GET    | `/api/executions`                 | Recent executions, newest first (`limit`) |
+| GET    | `/api/reports/incident`           | One JSON incident report from the current data |
+| GET    | `/api/reports/incident.md`        | The same report as a Markdown document |
 | GET    | `/api/proposals`                  | List proposals (default: pending queue)    |
 | GET    | `/api/proposals/{id}`             | One proposal with its audit trail          |
 | GET    | `/api/proposals/{id}/audit`       | Audit trail of one proposal                |
@@ -277,8 +296,9 @@ The flow is:
 3. **The audit trail grows.** Every state change appends one immutable row:
    proposal id, from status, to status, actor, note and timestamp. Creation
    writes the first row (`new -> pending`, actor `engine`).
-4. **Nothing is executed.** Approving records intent. A later milestone will
-   carry out approved actions and move them to `executed`.
+4. **Execution is a separate step.** Approving records the decision only. An
+   approved proposal then gets a **Run action** button (or
+   `POST /api/proposals/{id}/execute`). See the next section.
 
 A proposal can be decided only once. The decision uses a conditional database
 update (`WHERE status = 'pending'`), so two analysts who click at the same time
@@ -327,6 +347,142 @@ curl -X POST http://localhost:8000/api/proposals/bulk-approve \
 
 Proposal list filters: `status` (`pending`, `approved`, `rejected`, `executed`
 or `all`; default `pending`), `anomaly_id`, `limit` and `offset`.
+
+## How action execution works
+
+Milestone 5 adds one explicit step after approval. The engine and the approval
+call still never run anything: an analyst approves, then asks to run the
+action, so the analyst sees the decision and the result separately.
+
+### Why the executor is simulated
+
+TRACEGUARD is a teaching project. It has no agent on a real host, no directory
+credentials and no firewall access. A real executor would therefore either do
+nothing or cause damage. The project keeps a very small interface:
+
+```python
+class ActionExecutor:
+    def execute(self, action_type: str, target: str, dry_run: bool) -> ActionResult: ...
+```
+
+`SimulatedExecutor` is the only implementation. It returns a clear result for
+each action type and changes nothing outside the database:
+
+| Action type | Simulated result |
+| --- | --- |
+| `isolate_host` | The host is cut from the network, sessions dropped |
+| `disable_user` | The account is disabled, tokens and sessions revoked |
+| `block_destination` | A deny rule is added on the egress firewall |
+| `kill_process` | The process is stopped on the affected host |
+| `force_password_reset` | The password expires and must change at next logon |
+| `investigate_entity` | A review task is opened for the entity |
+
+Each result has `success`, a short `message` and `details` (the steps the real
+action would take, and `changed_real_system: false`). An unknown action type
+raises an error, which becomes a failed execution.
+
+### Dry-run mode
+
+The setting is `EXECUTION_DRY_RUN`. It defaults to `true`.
+
+| Value | Behaviour |
+| --- | --- |
+| `true` (default) | Dry run: the row and the message say what would happen |
+| `false` | Simulated run, recorded as an action the analyst asked to carry out |
+
+No value makes TRACEGUARD reach a real system. A request can also pass
+`{"dry_run": true}` or `{"dry_run": false}` to choose the mode for that run.
+The README and the report always state which mode was used.
+
+### One run per proposal
+
+The guard has two parts:
+
+1. `action_executions.proposal_id` is **unique**, so the database allows one
+   execution row per proposal.
+2. The row is written with status `running` before the executor is called, and
+   then updated to `succeeded` or `failed`.
+
+A second `POST /execute` finds the stored row, returns it with
+`already_executed: true`, and does not call the executor again. The proposal
+also caches the state (`execution_status`, `execution_message`,
+`execution_dry_run`, `execution_at`) so the queue can show it.
+
+A successful run moves the proposal from `approved` to `executed` and appends
+one more row to the proposal audit trail (`approved -> executed`).
+
+### When execution fails
+
+If the executor raises an error, the API:
+
+1. finishes the stored row with status `failed`, the error text and the time;
+2. writes the matching `failed` audit row;
+3. sets `execution_status = failed` on the proposal and **keeps its status at
+   `approved`** - a failed action is never marked as done;
+4. returns HTTP **500** with a clear message.
+
+A retry returns the stored failure instead of running the action again. The
+analyst can read the failure, fix the cause and decide what to do next.
+
+### Execution audit trail
+
+`execution_audit` is append-only. Each attempt writes two rows: `started` and
+`succeeded` or `failed`. A row holds the proposal id, action type, target, the
+analyst who approved, the analyst who ran it, the dry-run flag, the result,
+the message and the time. No API path updates or deletes these rows.
+
+### Approve and execute in one call (off by default)
+
+`POST /api/proposals/{id}/approve` accepts `{"execute": true}`. It then
+approves the proposal and runs it in the same request, and returns the
+proposal with its execution state. The flag is off by default, so a plain
+approve still runs nothing. The two-step flow is the normal one.
+
+## The incident report
+
+`GET /api/reports/incident` builds one report from the current data. It writes
+nothing. The report has:
+
+- a short summary of the incident, and the time range of the stored events;
+- the count and list of anomalies by type and by severity;
+- every attack path with its steps, technique ids and times;
+- every proposal with its decision, the deciding analyst and the time;
+- every execution with its mode, result and message;
+- the whole audit trail in time order (proposal decisions and executions).
+
+Every query has a total order (time, then id), and the counts come from the
+same rows that are listed. The same data therefore gives the same counts and
+the same order; only `generated_at` changes.
+
+`GET /api/reports/incident.md` returns the same report as a plain Markdown
+document: headings, tables and bullet lists, no external service and no PDF
+library.
+
+### One curl flow: approve, execute, read the result, read the report
+
+```bash
+# 1. Approve proposal 1 (this does not run it)
+curl -X POST http://localhost:8000/api/proposals/1/approve \
+  -H 'Content-Type: application/json' \
+  -H 'X-Analyst: jaisun' \
+  -d '{"note": "Confirmed with the user."}'
+
+# 2. Run the approved action (dry run by default)
+curl -X POST http://localhost:8000/api/proposals/1/execute \
+  -H 'X-Analyst: jaisun'
+
+# 3. Read the stored result and its audit rows
+curl http://localhost:8000/api/proposals/1/execution
+curl 'http://localhost:8000/api/executions?limit=10'
+
+# 4. Read the incident report, JSON or Markdown
+curl http://localhost:8000/api/reports/incident
+curl http://localhost:8000/api/reports/incident.md
+```
+
+A second call to step 2 returns the same stored result with
+`"already_executed": true`. An execute call on a pending or rejected proposal
+returns **409**.
 
 ## How the Behaviour Intelligence scoring works
 
@@ -564,7 +720,13 @@ finding per edge, the finding reaching the proposal queue, idempotent repeat
 runs that keep a decision, and the two read endpoints. The attack path tests
 cover the linking rule, the technique table and the mimikatz case, the step
 order, the single proposal per path, idempotent rebuilds that keep the path id
-and a decision, and the two read endpoints.
+and a decision, and the two read endpoints. The execution tests cover the
+simulated result for each action type, the dry-run default, one run per
+proposal, the stored result on a second call, 409 before approval, the failed
+run and its safe state, the audit rows, the execute and execution endpoints,
+the recent executions order, and the approve-and-execute flag. The report
+tests cover the counts against the database, the anomaly breakdown, the
+attack path steps, the audit order and the Markdown output.
 
 ## Run the Flutter client
 
@@ -576,15 +738,18 @@ flutter run -d chrome --dart-define=API_BASE_URL=http://localhost:8000
 ```
 
 The base URL defaults to `http://localhost:8000`, so the `--dart-define` flag
-is optional for local work. The client has four tabs and eight screens:
+is optional for local work. The client has five tabs and nine screens:
 
 1. **Anomaly list** (tab): severity filter chips, pull-to-refresh, a "rescore"
    button, score and reason for each anomaly.
 2. **Anomaly detail**: severity, score, full reason, evidence table and the
    source event.
-3. **Approval queue** (tab): pending proposals with risk, target, description
-   and the anomaly it came from. Each card has **Approve** and **Reject**.
-   Reject asks for a note. A refused or stale decision shows the API message.
+3. **Approval queue** (tab): proposals with risk, target, description and the
+   anomaly they came from. Filters: Pending, Approved and All. A pending card
+   has **Approve** and **Reject**; reject asks for a note. An approved card
+   shows **Run action**, and each card shows the execution state (not run, dry
+   run done, done, failed) with the stored message. A refused or stale request
+   shows the API message.
 4. **Proposal detail**: the action, the decision state and the audit trail.
 5. **Footprint** (tab): every entity, with its known edge count and a NEW
    badge when it has new edges.
@@ -594,6 +759,9 @@ is optional for local work. The client has four tabs and eight screens:
    severity, risk score, step count and technique ids.
 8. **Attack path detail**: the chain as a vertical timeline. Each step shows
    the technique id and name, the entity, the anomaly type and the time.
+9. **Report** (tab): the incident report. It shows the summary, the counts,
+   each attack path with its steps, the executions and the audit trail in
+   time order. The Markdown version is at `/api/reports/incident.md`.
 
 There is no login screen. The client sends the label `analyst` in the
 `X-Analyst` header on decisions.
@@ -604,12 +772,15 @@ There is no login screen. The client sends the label `analyst` in the
 |--------------------------|----------------------------------------------------------------|
 | `DATABASE_URL`           | `postgresql+psycopg://traceguard:traceguard@localhost:5432/traceguard` |
 | `TRACEGUARD_WINDOW_HOURS`| `24` (display window setting)                                  |
+| `EXECUTION_DRY_RUN`      | `true` (execution is simulated either way)                     |
 
 ## Limitations and next milestones
 
 - No authentication or authorization yet. `X-Analyst` is an unverified label.
-- Approved proposals are not executed yet. The `executed` status exists for the
-  next milestone, which will carry out approved actions.
+- The executor is simulated. No real host, account or firewall is changed, so
+  an execution record proves the flow, not a real containment.
+- An execution cannot be undone or re-run through the API; a failure stays in
+  the audit trail.
 - No blocking, isolation or other automatic response. An analyst must decide.
 - The engine rescans all events on each run; no incremental or streaming mode.
 - Tables are created with `create_all`; migrations come later.
