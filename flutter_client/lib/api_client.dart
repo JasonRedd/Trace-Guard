@@ -150,6 +150,33 @@ class ApiClient {
     return ProposedAction.fromJson(body as Map<String, dynamic>);
   }
 
+  /// Run one approved proposal. A 409 means it is not approved yet.
+  Future<ActionExecution> executeProposal(int id) async {
+    final body = await _post(
+      Uri.parse('$baseUrl/api/proposals/$id/execute'),
+      const {},
+    );
+    return ActionExecution.fromJson(body as Map<String, dynamic>);
+  }
+
+  /// Load the execution state and the audit rows of one proposal.
+  Future<ProposalExecutionState> fetchProposalExecution(int id) async {
+    final response = await _get(Uri.parse('$baseUrl/api/proposals/$id/execution'));
+    if (response is! Map<String, dynamic>) {
+      throw ApiException('Unexpected response from the execution state.');
+    }
+    return ProposalExecutionState.fromJson(response);
+  }
+
+  /// Load the incident report from the current data.
+  Future<IncidentReport> fetchIncidentReport() async {
+    final response = await _get(Uri.parse('$baseUrl/api/reports/incident'));
+    if (response is! Map<String, dynamic>) {
+      throw ApiException('Unexpected response from the incident report.');
+    }
+    return IncidentReport.fromJson(response);
+  }
+
   /// The analyst label sent with every decision request.
   static const String analyst = 'analyst';
 
