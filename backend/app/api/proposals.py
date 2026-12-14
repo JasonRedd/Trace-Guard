@@ -20,7 +20,9 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from ..database import get_db
+from ..execution import ActionExecutor, execute_proposal
 from ..models import ProposalAudit, ProposedAction, utcnow
+from .executions import get_executor
 from ..schemas import (
     ApproveIn,
     BulkApproveIn,
@@ -242,11 +244,23 @@ def approve_proposal(
     proposal_id: int,
     payload: ApproveIn | None = None,
     actor: str = Depends(get_actor),
+    executor: ActionExecutor = Depends(get_executor),
     db: Session = Depends(get_db),
 ) -> ProposedAction:
-    """Approve one pending proposal."""
+    """Approve one pending proposal.
+
+    Approval never runs the action by itself. ``{"execute": true}`` asks for
+    an approve-and-execute in one request, and that flag is off by default.
+    """
     note = payload.note if payload else None
-    return _decide(db, proposal_id, "approved", actor, note)
+    proposal = _decide(db, proposal_id, "approved", actor, note)
+
+    if payload is not None and payload.execute:
+        # A failed execution raises 500 after it stores the failed row; the
+        # approval itself stays in place, so the analyst can retry safely.
+        execute_proposal(db, proposal_id, actor, payload.dry_run, executor)
+        db.refresh(proposal)
+    return proposal
 
 
 @router.post("/proposals/{proposal_id}/reject", response_model=ProposalOut)
