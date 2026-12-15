@@ -258,7 +258,7 @@ def create_invite(db, user):
     return token, invite
 
 
-def get_ingest_key(x_api_key=Header(default=None, alias="X-API-Key"), db=Depends(get_db)):
+def get_ingest_key(x_api_key: str | None = Header(default=None, alias="X-API-Key"), db: Session = Depends(get_db)):
     if not x_api_key or not x_api_key.strip():
         raise _unauthorized(
             "An ingest API key is required. Send it in the X-API-Key header."
