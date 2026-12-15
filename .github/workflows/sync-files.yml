@@ -1,0 +1,20 @@
+name: sync-files
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply payload
+        run: |
+          cat .sync/c* | base64 -d > /tmp/files.tar.gz
+          tar xzf /tmp/files.tar.gz -C .
+          rm -rf .sync
+          git rm -q --ignore-unmatch .github/workflows/sync-files.yml .github/workflows/sync-test.yml
+          git config user.name "JasonRedd"
+          git config user.email "166347709+JasonRedd@users.noreply.github.com"
+          git add -A
+          git commit -m "Add collector agent, log parsers, ingest key heartbeat and Data sources screen"
+          git push
