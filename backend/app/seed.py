@@ -53,13 +53,12 @@ DAYS = 7
 
 
 def _event(event_type, when, *, user=None, hostname=None, ip=None, process=None, command_line=None, network=None, raw=None):
-    from .schemas import AssetRef as A, EventIn as E, NetworkInfo as N, ProcessInfo as P
-    return E(
+    return EventIn(
         event_type=event_type,
         timestamp=when,
         user=user["username"] if user else None,
-        asset=A(hostname=hostname, ip=ip) if hostname else None,
-        process=P(name=process, command_line=command_line) if process else None,
+        asset=AssetRef(hostname=hostname, ip=ip) if hostname else None,
+        process=ProcessInfo(name=process, command_line=command_line) if process else None,
         network=network,
         source="demo-agent",
         raw=raw or {"demo": True},
