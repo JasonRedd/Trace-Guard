@@ -1,10 +1,5 @@
-/// Home shell: five tabs - anomalies, approvals, footprints, paths, report.
-library;
-
 import 'package:flutter/material.dart';
 
-import '../api_client.dart';
-import '../models.dart';
 import 'anomaly_list_screen.dart';
 import 'approval_queue_screen.dart';
 import 'attack_path_list_screen.dart';
@@ -12,6 +7,7 @@ import 'connectors_screen.dart';
 import 'data_sources_screen.dart';
 import 'footprint_list_screen.dart';
 import 'report_screen.dart';
+import 'settings_screen.dart';
 import 'team_screen.dart';
 
 class HomeShell extends StatefulWidget {
@@ -32,7 +28,10 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
-  int _reportToken = 0;
+
+  bool get canManageUsers => widget.me.can('manage_users');
+  bool get canManageConnectors =>
+      widget.me.can('manage_connectors') || widget.me.can('manage_users');
 
   void _openTeam() {
     Navigator.of(context).push(
@@ -58,194 +57,119 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
+  void _openSettings() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => SettingsScreen(
+          api: widget.api,
+          me: widget.me,
+          onSignOut: widget.onSignOut,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final canManage = widget.me.can('manage_users');
-    final canManageKeys = widget.me.can('manage_ingest_keys');
-    final canManageConnectors =
-        widget.me.can('manage_connectors') || widget.me.can('manage_users');
+    final screens = <Widget>[
+      AnomalyListScreen(api: widget.api),
+      ApprovalQueueScreen(api: widget.api),
+      FootprintListScreen(api: widget.api),
+      AttackPathListScreen(api: widget.api),
+      ReportScreen(api: widget.api),
+    ];
     return Scaffold(
-      body: Column(
-        children: [
-          Material(
-            color: Colors.white,
-            elevation: 1,
-            child: SafeArea(
-              bottom: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
-                child: Row(
-                  children: [
-                    Icon(Icons.shield_outlined, color: theme.colorScheme.primary, size: 22),
-                    const SizedBox(width: 8),
-                    Text(
-                      'TRACEGUARD',
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 1.5,
-                      ),
-                    ),
-                    const Spacer(),
-                    PopupMenuButton<String>(
-                      tooltip: 'Account',
-                      onSelected: (value) {
-                        if (value == 'team') _openTeam();
-                        if (value == 'data_sources') _openDataSources();
-                        if (value == 'connectors') _openConnectors();
-                        if (value == 'signout') widget.onSignOut();
-                      },
-                      itemBuilder: (context) => [
-                        PopupMenuItem<String>(
-                          enabled: false,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                widget.me.user.email,
-                                style: theme.textTheme.bodyMedium?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              Text(
-                                '${widget.me.organisation.name} · ${widget.me.user.role}',
-                                style: theme.textTheme.bodySmall,
-                              ),
-                            ],
-                          ),
-                        ),
-                        const PopupMenuDivider(),
-                        if (canManage)
-                          const PopupMenuItem<String>(
-                            value: 'team',
-                            child: ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              leading: Icon(Icons.group_outlined),
-                              title: Text('Team'),
-                            ),
-                          ),
-                        if (canManageKeys)
-                          const PopupMenuItem<String>(
-                            value: 'data_sources',
-                            child: ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              leading: Icon(Icons.sensors_outlined),
-                              title: Text('Data sources'),
-                            ),
-                          ),
-                        if (canManageConnectors)
-                          const PopupMenuItem<String>(
-                            value: 'connectors',
-                            child: ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              leading: Icon(Icons.link_outlined),
-                              title: Text('Connectors'),
-                            ),
-                          ),
-                        const PopupMenuItem<String>(
-                          value: 'signout',
-                          child: ListTile(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            leading: Icon(Icons.logout),
-                            title: Text('Sign out'),
-                          ),
-                        ),
-                      ],
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.account_circle_outlined, color: theme.colorScheme.primary),
-                            const SizedBox(width: 6),
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 170),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    widget.me.organisation.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: theme.textTheme.labelLarge,
-                                  ),
-                                  Text(
-                                    widget.me.user.email,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: theme.textTheme.labelSmall?.copyWith(
-                                      color: Colors.black54,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const Icon(Icons.arrow_drop_down, size: 20),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
+      appBar: AppBar(
+        title: Row(
+          children: [
+            const Icon(Icons.shield_outlined),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                widget.me.organisation.name,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          PopupMenuButton<String>(
+            onSelected: (value) {
+              if (value == 'team') _openTeam();
+              if (value == 'datasources') _openDataSources();
+              if (value == 'connectors') _openConnectors();
+              if (value == 'settings') _openSettings();
+              if (value == 'signout') widget.onSignOut();
+            },
+            itemBuilder: (_) => [
+              PopupMenuItem<String>(
+                value: 'profile',
+                enabled: false,
+                child: Text(widget.me.user.email),
+              ),
+              if (canManageUsers)
+                const PopupMenuItem<String>(
+                  value: 'team',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.group_outlined),
+                    title: Text('Team'),
+                  ),
+                ),
+              if (canManageUsers)
+                const PopupMenuItem<String>(
+                  value: 'datasources',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.storage_outlined),
+                    title: Text('Data sources'),
+                  ),
+                ),
+              if (canManageConnectors)
+                const PopupMenuItem<String>(
+                  value: 'connectors',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.link_outlined),
+                    title: Text('Connectors'),
+                  ),
+                ),
+              const PopupMenuItem<String>(
+                value: 'settings',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.settings_outlined),
+                  title: Text('Settings'),
                 ),
               ),
-            ),
-          ),
-          Expanded(
-            child: MediaQuery.removePadding(
-              context: context,
-              removeTop: true,
-              child: IndexedStack(
-                index: _index,
-                children: [
-                  AnomalyListScreen(api: widget.api),
-                  ApprovalQueueScreen(api: widget.api),
-                  FootprintListScreen(api: widget.api),
-                  AttackPathListScreen(api: widget.api),
-                  ReportScreen(api: widget.api, refreshToken: _reportToken),
-                ],
+              const PopupMenuDivider(),
+              const PopupMenuItem<String>(
+                value: 'signout',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.logout),
+                  title: Text('Sign out'),
+                ),
               ),
-            ),
+            ],
           ),
         ],
       ),
+      body: screens[_index],
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
-        onDestinationSelected: (index) => setState(() {
-          _index = index;
-          if (index == 4) _reportToken++;
-        }),
+        onDestinationSelected: (i) => setState(() => _index = i),
         destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.warning_amber_outlined),
-            selectedIcon: Icon(Icons.warning_amber),
-            label: 'Anomalies',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.fact_check_outlined),
-            selectedIcon: Icon(Icons.fact_check),
-            label: 'Approvals',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.fingerprint_outlined),
-            selectedIcon: Icon(Icons.fingerprint),
-            label: 'Footprint',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.route_outlined),
-            selectedIcon: Icon(Icons.route),
-            label: 'Paths',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.description_outlined),
-            selectedIcon: Icon(Icons.description),
-            label: 'Report',
-          ),
+          NavigationDestination(icon: Icon(Icons.warning_amber_outlined), label: 'Anomalies'),
+          NavigationDestination(icon: Icon(Icons.fact_check_outlined), label: 'Approvals'),
+          NavigationDestination(icon: Icon(Icons.hub_outlined), label: 'Footprint'),
+          NavigationDestination(icon: Icon(Icons.route_outlined), label: 'Paths'),
+          NavigationDestination(icon: Icon(Icons.description_outlined), label: 'Report'),
         ],
       ),
     );
