@@ -12,8 +12,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class NetworkInfo(BaseModel):
-    """Network transfer details."""
-
     src_ip: str
     dst_ip: str
     dst_port: int | None = None
@@ -23,41 +21,21 @@ class NetworkInfo(BaseModel):
 
 
 class ProcessInfo(BaseModel):
-    """Process execution details."""
-
     name: str
     command_line: str | None = None
     parent: str | None = None
 
 
 class AssetRef(BaseModel):
-    """Asset reference inside an event."""
-
     hostname: str | None = None
     ip: str | None = None
     os: str | None = None
 
 
 class EventIn(BaseModel):
-    """One normalized security event.
-
-    Example::
-
-        {
-          "event_type": "login",
-          "timestamp": "2026-12-08T03:12:00Z",
-          "user": "alice",
-          "asset": {"hostname": "ws-01", "ip": "10.0.0.5"},
-          "source": "endpoint-agent",
-          "raw": {"note": "demo"}
-        }
-    """
-
     event_type: str = Field(min_length=1, max_length=64)
     timestamp: datetime
     user: str | None = None
-    # Source address of the event, for example the remote address of a login.
-    # Optional. When absent, the API uses network.src_ip or asset.ip.
     src_ip: str | None = Field(default=None, max_length=64)
     asset: AssetRef | None = None
     process: ProcessInfo | None = None
@@ -113,8 +91,6 @@ class AnomalyOut(BaseModel):
 
 
 class AnomalyDetailOut(BaseModel):
-    """Anomaly plus the evidence and the event that produced it."""
-
     anomaly: AnomalyOut
     evidence: dict[str, Any]
     event: EventOut | None = None
@@ -127,17 +103,13 @@ class EngineRunResult(BaseModel):
     baselines_updated: int
     events_scanned: int
     proposals_created: int = 0
-    # Footprint Intelligence counts (Milestone 3).
     footprint_edges: int = 0
     footprint_new_edges: int = 0
     footprint_findings: int = 0
-    # Attack Path Intelligence count (Milestone 4).
     attack_paths: int = 0
 
 
 class ProposalOut(BaseModel):
-    """One proposed containment action and its current decision state."""
-
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -151,7 +123,6 @@ class ProposalOut(BaseModel):
     decided_at: datetime | None
     note: str | None
     created_at: datetime
-    # Cached execution state (Milestone 5). Null means "not run".
     execution_status: str | None = None
     execution_message: str | None = None
     execution_dry_run: bool | None = None
@@ -159,8 +130,6 @@ class ProposalOut(BaseModel):
 
 
 class ProposalAuditOut(BaseModel):
-    """One immutable row from the proposal audit trail."""
-
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -173,21 +142,17 @@ class ProposalAuditOut(BaseModel):
 
 
 class ProposalDetailOut(BaseModel):
-    """A proposal plus its full audit trail, oldest first."""
-
     proposal: ProposalOut
     audit: list[ProposalAuditOut] = Field(default_factory=list)
 
 
 class FootprintEdgeOut(BaseModel):
-    """One learned relationship edge, with its known/new status."""
-
     entity_type: str
     entity_key: str
     edge_kind: str
     target: str
     dst_port: int | None
-    status: str  # known or new
+    status: str
     count: int
     learned_count: int
     detection_count: int
@@ -197,8 +162,6 @@ class FootprintEdgeOut(BaseModel):
 
 
 class FootprintSummaryOut(BaseModel):
-    """One entity and the size of its footprint."""
-
     entity_type: str
     entity_key: str
     known_edges: int
@@ -208,8 +171,6 @@ class FootprintSummaryOut(BaseModel):
 
 
 class FootprintDetailOut(BaseModel):
-    """One entity with its known edges against its new edges."""
-
     entity_type: str
     entity_key: str
     known_count: int
@@ -219,8 +180,6 @@ class FootprintDetailOut(BaseModel):
 
 
 class AttackPathStepOut(BaseModel):
-    """One finding inside an attack path, with its technique and time."""
-
     step_order: int
     anomaly_id: int
     anomaly_type: str
@@ -232,8 +191,6 @@ class AttackPathStepOut(BaseModel):
 
 
 class AttackPathSummaryOut(BaseModel):
-    """One attack path as it appears in the list."""
-
     id: int
     path_key: str
     title: str
@@ -249,27 +206,17 @@ class AttackPathSummaryOut(BaseModel):
 
 
 class AttackPathDetailOut(AttackPathSummaryOut):
-    """One attack path with its steps in time order."""
-
     steps: list[AttackPathStepOut] = Field(default_factory=list)
 
 
 class ApproveIn(BaseModel):
-    """Optional analyst note for an approval.
-
-    ``execute`` is off by default. When it is true, the proposal is approved
-    and then run in the same request. The default keeps the two steps
-    separate, so the analyst always sees the decision first.
-    """
-
     note: str | None = Field(default=None, max_length=2000)
     execute: bool = False
     dry_run: bool | None = None
+    connector_id: int | None = None
 
 
 class RejectIn(BaseModel):
-    """A rejection must say why."""
-
     note: str = Field(min_length=1, max_length=2000)
 
     @field_validator("note")
@@ -282,8 +229,6 @@ class RejectIn(BaseModel):
 
 
 class BulkApproveIn(BaseModel):
-    """Approve several pending proposals in one atomic operation."""
-
     proposal_ids: list[int] = Field(min_length=1)
     note: str | None = Field(default=None, max_length=2000)
 
@@ -294,27 +239,24 @@ class BulkApproveOut(BaseModel):
 
 
 class ExecuteIn(BaseModel):
-    """Optional mode for one execution request.
-
-    ``dry_run`` follows ``EXECUTION_DRY_RUN`` when it is null.
-    """
-
     dry_run: bool | None = None
+    connector_id: int | None = None
 
 
 class ExecutionOut(BaseModel):
-    """One stored execution of one proposal."""
-
     model_config = ConfigDict(from_attributes=True)
 
     id: int
     proposal_id: int
     action_type: str
     target: str
+    connector_id: int | None = None
+    connector_name: str | None = None
+    connector_type: str | None = None
     approved_by: str | None
     executed_by: str
     dry_run: bool
-    status: str  # running / succeeded / failed
+    status: str
     success: bool
     message: str
     details: dict[str, Any] = Field(default_factory=dict)
@@ -325,14 +267,10 @@ class ExecutionOut(BaseModel):
 
 
 class ExecutionResultOut(ExecutionOut):
-    """An execution plus the flag that says the result was stored earlier."""
-
     already_executed: bool = False
 
 
 class ExecutionAuditOut(BaseModel):
-    """One immutable row from the execution audit trail."""
-
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -340,18 +278,19 @@ class ExecutionAuditOut(BaseModel):
     proposal_id: int
     action_type: str
     target: str
+    connector_id: int | None = None
+    connector_name: str | None = None
     event: str
     actor: str
     approved_by: str | None
     dry_run: bool
     success: bool | None
     message: str | None
+    error: str | None = None
     created_at: datetime
 
 
 class ProposalExecutionOut(BaseModel):
-    """The execution state of one proposal and its audit rows."""
-
     proposal_id: int
     proposal_status: str
     executed: bool
@@ -360,12 +299,7 @@ class ProposalExecutionOut(BaseModel):
     audit: list[ExecutionAuditOut] = Field(default_factory=list)
 
 
-# ---------------------------------------------------------------------------
-# Accounts, sessions, users and organisations (Milestone 6)
-# ---------------------------------------------------------------------------
 class RegisterIn(BaseModel):
-    """Create a new organisation and its first owner in one step."""
-
     org_name: str = Field(min_length=1, max_length=200)
     email: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=1, max_length=256)
@@ -381,9 +315,6 @@ class RegisterIn(BaseModel):
 
 
 class LoginIn(BaseModel):
-    """Email and password. ``org`` is only needed when one email exists in
-    more than one organisation."""
-
     email: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=1, max_length=256)
     org: str | None = Field(default=None, max_length=120)
@@ -413,8 +344,6 @@ class UserOut(BaseModel):
 
 
 class AuthOut(BaseModel):
-    """A new session. The token is shown once and sent as a Bearer token."""
-
     token: str
     token_type: str = "bearer"
     expires_at: datetime
@@ -448,8 +377,6 @@ class UserCreateIn(BaseModel):
 
 
 class UserCreatedOut(BaseModel):
-    """A new (inactive) user plus the one-time set-password link."""
-
     user: UserOut
     invite_token: str
     invite_path: str
@@ -488,7 +415,6 @@ class IngestKeyOut(BaseModel):
     created_at: datetime
     last_used_at: datetime | None = None
     revoked_at: datetime | None = None
-    # Agent heartbeat and usage counters (Milestone 7).
     last_seen_at: datetime | None = None
     agent_hostname: str | None = None
     agent_version: str | None = None
@@ -496,22 +422,16 @@ class IngestKeyOut(BaseModel):
 
 
 class IngestKeyCreatedOut(IngestKeyOut):
-    """A new ingest key. ``api_key`` is shown only in this response."""
-
     api_key: str
 
 
 class HeartbeatIn(BaseModel):
-    """One agent heartbeat: the host it runs on and its agent version."""
-
     hostname: str = Field(min_length=1, max_length=128)
     agent_version: str = Field(min_length=1, max_length=32)
     pending: int = Field(default=0, ge=0)
 
 
 class HeartbeatOut(BaseModel):
-    """Answer to a heartbeat: the key is valid and belongs to this org."""
-
     status: str = "ok"
     key_name: str
     organisation: str
@@ -519,3 +439,82 @@ class HeartbeatOut(BaseModel):
     agent_version: str | None = None
     events_received: int = 0
     last_seen_at: datetime | None = None
+
+
+class ConnectorCreateIn(BaseModel):
+    type: str = Field(min_length=1, max_length=16)
+    name: str = Field(min_length=1, max_length=120)
+    config: dict[str, Any] = Field(default_factory=dict)
+    enabled: bool = False
+    dry_run: bool = True
+    allow_analysts: bool = False
+
+    @field_validator("name")
+    @classmethod
+    def name_not_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("A connector name is required.")
+        return cleaned
+
+
+class ConnectorUpdateIn(BaseModel):
+    name: str | None = Field(default=None, max_length=120)
+    config: dict[str, Any] | None = None
+    enabled: bool | None = None
+    dry_run: bool | None = None
+    allow_analysts: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def name_not_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("A connector name is required.")
+        return cleaned
+
+
+class ConnectorOut(BaseModel):
+    id: int
+    name: str
+    type: str
+    config: dict[str, Any]
+    enabled: bool
+    dry_run: bool
+    allow_analysts: bool
+    created_by: str
+    created_at: datetime
+    updated_at: datetime
+    last_tested_at: datetime | None = None
+    last_test_success: bool | None = None
+    last_test_message: str | None = None
+
+
+class AvailableConnectorOut(BaseModel):
+    id: int
+    name: str
+    type: str
+    dry_run: bool
+    allow_analysts: bool
+
+
+class ConnectorTestIn(BaseModel):
+    dry_run: bool | None = None
+
+
+class ConnectorTestOut(BaseModel):
+    connector_id: int
+    name: str
+    type: str
+    dry_run: bool
+    status: str
+    success: bool
+    message: str
+    done: list[str] = Field(default_factory=list)
+    request: dict[str, Any] | None = None
+    response: dict[str, Any] | None = None
+    error: str | None = None
+    duration_ms: int = 0
+    tested_at: datetime
