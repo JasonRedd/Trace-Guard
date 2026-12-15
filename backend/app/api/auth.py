@@ -1,4 +1,4 @@
-"""Auth API."""
+"""Auth API: register, login, logout, me, refresh and invite acceptance."""
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
@@ -43,7 +43,7 @@ from ..security import (
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
-def _auth_out(token, row, user, org):
+def _auth_out(token: str, row, user: User, org: Organisation) -> AuthOut:
     return AuthOut(
         token=token,
         expires_at=row.expires_at,
@@ -54,13 +54,14 @@ def _auth_out(token, row, user, org):
 
 
 @router.post("/register", response_model=AuthOut, status_code=201)
-def register(payload, request, db=Depends(get_db)):
+def register(payload: RegisterIn, request: Request, db: Session = Depends(get_db)) -> AuthOut:
     email = normalize_email(payload.email)
     if not is_valid_email(email):
         raise HTTPException(status_code=400, detail="Enter a valid email address.")
     problem = password_problem(payload.password)
     if problem is not None:
         raise HTTPException(status_code=400, detail=problem)
+
     org = create_organisation(db, payload.org_name)
     user = User(
         org_id=org.id,
@@ -82,14 +83,16 @@ def register(payload, request, db=Depends(get_db)):
 
 
 @router.post("/login", response_model=AuthOut)
-def login(payload, request, db=Depends(get_db)):
+def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)) -> AuthOut:
     email = normalize_email(payload.email)
     ip = client_ip(request)
     check_login_rate_limit(ip)
     now = utcnow()
+
     seconds = lockout_seconds_left(db, email, ip, now)
     if seconds > 0:
         raise locked_response(seconds)
+
     query = (
         select(User, Organisation)
         .join(Organisation, Organisation.id == User.org_id)
@@ -98,6 +101,7 @@ def login(payload, request, db=Depends(get_db)):
     if payload.org:
         query = query.where(Organisation.slug == payload.org.strip().lower())
     candidates = list(db.execute(query))
+
     matched = [
         (user, org)
         for user, org in candidates
@@ -114,9 +118,11 @@ def login(payload, request, db=Depends(get_db)):
                 "organisation code (the 'org' field) to sign in."
             ),
         )
+
     user, org = matched[0]
     if not org.is_active:
         raise HTTPException(status_code=403, detail="This organisation is not active.")
+
     record_login_attempt(db, email, ip, success=True)
     user.last_login_at = utcnow()
     token, row = create_session(db, user, ip)
@@ -128,14 +134,16 @@ def login(payload, request, db=Depends(get_db)):
 
 
 @router.post("/logout")
-def logout(auth=Depends(get_auth_context), db=Depends(get_db)):
+def logout(
+    auth: AuthContext = Depends(get_auth_context), db: Session = Depends(get_db)
+) -> dict:
     revoke_session(db, auth.session)
     db.commit()
     return {"detail": "Signed out."}
 
 
 @router.get("/me", response_model=MeOut)
-def me(auth=Depends(get_auth_context)):
+def me(auth: AuthContext = Depends(get_auth_context)) -> MeOut:
     return MeOut(
         user=UserOut.model_validate(auth.user),
         organisation=OrgOut.model_validate(auth.org),
@@ -144,7 +152,9 @@ def me(auth=Depends(get_auth_context)):
 
 
 @router.post("/refresh", response_model=RefreshOut)
-def refresh(auth=Depends(get_auth_context), db=Depends(get_db)):
+def refresh(
+    auth: AuthContext = Depends(get_auth_context), db: Session = Depends(get_db)
+) -> RefreshOut:
     revoke_session(db, auth.session)
     token, row = create_session(
         db, auth.user, auth.session.ip, now=utcnow()
@@ -157,7 +167,9 @@ def refresh(auth=Depends(get_auth_context), db=Depends(get_db)):
 
 
 @router.post("/accept-invite", response_model=AuthOut)
-def accept_invite(payload, request, db=Depends(get_db)):
+def accept_invite(
+    payload: InviteAcceptIn, request: Request, db: Session = Depends(get_db)
+) -> AuthOut:
     invite = db.scalar(
         select(UserInvite).where(UserInvite.token_hash == hash_token(payload.token.strip()))
     )
@@ -181,6 +193,7 @@ def accept_invite(payload, request, db=Depends(get_db)):
     problem = password_problem(payload.password)
     if problem is not None:
         raise HTTPException(status_code=400, detail=problem)
+
     user.password_hash = hash_password(payload.password)
     user.is_active = True
     user.last_login_at = now
