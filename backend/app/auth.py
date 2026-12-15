@@ -45,7 +45,7 @@ from .security import generate_token, hash_token, slugify
 ROLES = ("viewer", "analyst", "admin", "owner")
 ROLE_ORDER = {role: index for index, role in enumerate(ROLES)}
 
-PERMISSIONS: dict[str, list[str]] = {
+PERMISSIONS = {
     "viewer": ["read"],
     "analyst": ["read", "decide", "execute", "run_engine"],
     "admin": [
@@ -55,6 +55,7 @@ PERMISSIONS: dict[str, list[str]] = {
         "run_engine",
         "manage_users",
         "manage_ingest_keys",
+        "manage_connectors",
     ],
     "owner": [
         "read",
@@ -63,21 +64,21 @@ PERMISSIONS: dict[str, list[str]] = {
         "run_engine",
         "manage_users",
         "manage_ingest_keys",
+        "manage_connectors",
         "manage_org",
     ],
 }
 
 
-def permissions_for(role: str) -> list[str]:
+def permissions_for(role):
     return list(PERMISSIONS.get(role, []))
 
 
-def role_at_least(role: str, minimum: str) -> bool:
+def role_at_least(role, minimum):
     return ROLE_ORDER.get(role, -1) >= ROLE_ORDER.get(minimum, len(ROLES))
 
 
-def as_utc(value: datetime | None) -> datetime | None:
-    """SQLite returns naive times; treat them as UTC so both databases agree."""
+def as_utc(value):
     if value is None:
         return None
     if value.tzinfo is None:
@@ -85,21 +86,19 @@ def as_utc(value: datetime | None) -> datetime | None:
     return value.astimezone(timezone.utc)
 
 
-def client_ip(request: Request) -> str:
+def client_ip(request):
     return request.client.host if request.client else "unknown"
 
 
 @dataclass
 class AuthContext:
-    """The caller of one request: signed-in user, organisation and session."""
-
     user: User
     org: Organisation
     session: UserSession
     token: str
 
 
-def _unauthorized(detail: str) -> HTTPException:
+def _unauthorized(detail):
     return HTTPException(
         status_code=401,
         detail=detail,
@@ -107,8 +106,7 @@ def _unauthorized(detail: str) -> HTTPException:
     )
 
 
-def unique_slug(db: Session, name: str) -> str:
-    """A slug that is not taken yet: 'acme', 'acme-2', 'acme-3', ..."""
+def unique_slug(db, name):
     base = slugify(name)
     candidate = base
     suffix = 2
@@ -118,21 +116,14 @@ def unique_slug(db: Session, name: str) -> str:
     return candidate
 
 
-def create_organisation(db: Session, name: str, plan: str = "free") -> Organisation:
-    """Add a new organisation and flush it so it has an id."""
+def create_organisation(db, name, plan="free"):
     org = Organisation(name=name.strip(), slug=unique_slug(db, name), plan=plan)
     db.add(org)
     db.flush()
     return org
 
 
-def create_session(
-    db: Session,
-    user: User,
-    ip: str | None = None,
-    now: datetime | None = None,
-) -> tuple[str, UserSession]:
-    """Create one session and return ``(raw token, row)``. The token is shown once."""
+def create_session(db, user, ip=None, now=None):
     now = now or utcnow()
     token = generate_token()
     row = UserSession(
@@ -150,13 +141,12 @@ def create_session(
     return token, row
 
 
-def revoke_session(db: Session, session: UserSession) -> None:
+def revoke_session(db, session):
     if session.revoked_at is None:
         session.revoked_at = utcnow()
 
 
-def revoke_user_sessions(db: Session, user_id: int) -> None:
-    """End every open session of one user (deactivate, password set)."""
+def revoke_user_sessions(db, user_id):
     db.execute(
         update(UserSession)
         .where(UserSession.user_id == user_id, UserSession.revoked_at.is_(None))
@@ -164,8 +154,7 @@ def revoke_user_sessions(db: Session, user_id: int) -> None:
     )
 
 
-def _session_state_error(db: Session, row: UserSession, now: datetime) -> str | None:
-    """Why a session cannot be used any more, or None when it is valid."""
+def _session_state_error(db, row, now):
     if row.revoked_at is not None:
         return "This session was signed out. Sign in again."
     if as_utc(row.expires_at) <= now:
@@ -181,16 +170,7 @@ def _session_state_error(db: Session, row: UserSession, now: datetime) -> str | 
     return None
 
 
-def get_auth_context(
-    request: Request,
-    authorization: str | None = Header(default=None),
-    db: Session = Depends(get_db),
-) -> AuthContext:
-    """FastAPI dependency: the signed-in user of this request.
-
-    Updates the idle expiry on every accepted request (sliding window), but
-    never beyond the fixed maximum session age.
-    """
+def get_auth_context(request, authorization=None, db=Depends(get_db)):
     if not authorization or not authorization.strip():
         raise _unauthorized("Not signed in. Send 'Authorization: Bearer <token>'.")
     scheme, _, token = authorization.strip().partition(" ")
@@ -209,9 +189,8 @@ def get_auth_context(
 
     user = db.get(User, row.user_id)
     org = db.get(Organisation, row.org_id)
-    assert user is not None and org is not None  # checked above
+    assert user is not None and org is not None
 
-    # Sliding idle expiry, capped by the fixed session end.
     row.last_seen_at = now
     row.idle_expires_at = min(
         now + timedelta(hours=config.SESSION_IDLE_HOURS), as_utc(row.expires_at)
@@ -220,10 +199,8 @@ def get_auth_context(
     return AuthContext(user=user, org=org, session=row, token=token)
 
 
-def require_role(minimum: str, action: str):
-    """Dependency factory: the caller must have at least this role."""
-
-    def dependency(auth: AuthContext = Depends(get_auth_context)) -> AuthContext:
+def require_role(minimum, action):
+    def dependency(auth=Depends(get_auth_context)):
         if not role_at_least(auth.user.role, minimum):
             allowed = [role for role in ROLES if role_at_least(role, minimum)]
             allowed_text = ", ".join(allowed[:-1]) + " or " + allowed[-1]
@@ -235,20 +212,10 @@ def require_role(minimum: str, action: str):
                 ),
             )
         return auth
-
     return dependency
 
 
-# ---------------------------------------------------------------------------
-# Login lockout
-# ---------------------------------------------------------------------------
-def lockout_seconds_left(db: Session, email: str, ip: str, now: datetime | None = None) -> int:
-    """Seconds until the email or IP may try again. 0 means not locked.
-
-    A success clears earlier failures. ``LOGIN_MAX_FAILURES`` failures inside
-    the attempt window lock the email and the IP for ``LOGIN_LOCKOUT_MINUTES``
-    from the latest failed attempt.
-    """
+def lockout_seconds_left(db, email, ip, now=None):
     now = now or utcnow()
     window = timedelta(minutes=config.LOGIN_ATTEMPT_WINDOW_MINUTES)
     seconds = 0
@@ -285,12 +252,12 @@ def lockout_seconds_left(db: Session, email: str, ip: str, now: datetime | None 
     return seconds
 
 
-def record_login_attempt(db: Session, email: str, ip: str, success: bool) -> None:
+def record_login_attempt(db, email, ip, success):
     db.add(LoginAttempt(email=email, ip=ip, success=success, created_at=utcnow()))
     db.commit()
 
 
-def locked_response(seconds: int) -> HTTPException:
+def locked_response(seconds):
     minutes = max(1, (seconds + 59) // 60)
     return HTTPException(
         status_code=429,
@@ -302,11 +269,7 @@ def locked_response(seconds: int) -> HTTPException:
     )
 
 
-# ---------------------------------------------------------------------------
-# Invites
-# ---------------------------------------------------------------------------
-def create_invite(db: Session, user: User) -> tuple[str, UserInvite]:
-    """Create a one-time set-password token for a user. Shown once."""
+def create_invite(db, user):
     now = utcnow()
     token = generate_token()
     invite = UserInvite(
@@ -321,18 +284,7 @@ def create_invite(db: Session, user: User) -> tuple[str, UserInvite]:
     return token, invite
 
 
-# ---------------------------------------------------------------------------
-# Ingest API key
-# ---------------------------------------------------------------------------
-def get_ingest_key(
-    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
-    db: Session = Depends(get_db),
-) -> IngestApiKey:
-    """FastAPI dependency for agent routes: the key row that owns the request.
-
-    A missing key, an unknown key, a revoked key or a key of an inactive
-    organisation gets 401. The caller updates ``last_used_at`` and commits.
-    """
+def get_ingest_key(x_api_key=None, db=Depends(get_db)):
     if not x_api_key or not x_api_key.strip():
         raise _unauthorized(
             "An ingest API key is required. Send it in the X-API-Key header."
@@ -348,10 +300,7 @@ def get_ingest_key(
     return key
 
 
-def get_ingest_org(
-    key: IngestApiKey = Depends(get_ingest_key), db: Session = Depends(get_db)
-) -> Organisation:
-    """FastAPI dependency for the ingest route: the org that owns the key."""
+def get_ingest_org(key=Depends(get_ingest_key), db=Depends(get_db)):
     org = db.get(Organisation, key.org_id)
-    assert org is not None  # checked in get_ingest_key
+    assert org is not None
     return org
