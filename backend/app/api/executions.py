@@ -4,10 +4,12 @@ POST /api/proposals/{id}/execute   run one approved proposal (exactly once)
 GET  /api/proposals/{id}/execution the stored result and the audit rows
 GET  /api/executions               recent executions, newest first
 
-Execution is always a separate step from approval. Nothing here touches a
-real host, account or firewall: the executor is simulated. See
-``app/execution.py``. Every route is scoped to the caller's organisation;
-another organisation's proposal returns 404.
+Execution is always a separate step from approval. Without a connector the
+default simulated executor runs and nothing real changes. ``{"connector_id":
+N}`` runs the action through one enabled connector of the caller's
+organisation (webhook or command); see ``app/execution.py`` and
+``app/connectors/``. Every route is scoped to the caller's organisation;
+another organisation's proposal or connector returns 404.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -31,11 +33,10 @@ router = APIRouter(prefix="/api", tags=["execution"])
 
 
 def get_executor() -> ActionExecutor:
-    """FastAPI dependency for the executor, so tests can replace it."""
     return default_executor()
 
 
-def _org_proposal(db: Session, proposal_id: int, org_id: int) -> ProposedAction:
+def _org_proposal(db, proposal_id, org_id):
     proposal = db.scalar(
         select(ProposedAction).where(
             ProposedAction.id == proposal_id, ProposedAction.org_id == org_id
@@ -54,18 +55,17 @@ def execute(
     executor: ActionExecutor = Depends(get_executor),
     db: Session = Depends(get_db),
 ) -> ExecutionResultOut:
-    """Run one approved proposal.
-
-    * 404 when the proposal does not exist in the caller's organisation.
-    * 409 when the proposal is not approved (or was rejected).
-    * 200 with ``already_executed: true`` and the stored result when it has
-      already run. The action is never run a second time.
-    * 500 when the executor failed. The failed row and its audit rows are
-      stored, and the proposal is not marked as done.
-    """
     dry_run = payload.dry_run if payload else None
+    connector_id = payload.connector_id if payload else None
     row, already = execute_proposal(
-        db, proposal_id, auth.user.email, auth.org.id, dry_run, executor
+        db,
+        proposal_id,
+        auth.user.email,
+        auth.org.id,
+        dry_run,
+        executor,
+        connector_id=connector_id,
+        actor_role=auth.user.role,
     )
     return ExecutionResultOut(
         **ExecutionOut.model_validate(row).model_dump(),
@@ -79,7 +79,6 @@ def get_execution(
     auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ) -> ProposalExecutionOut:
-    """Return the execution state of one proposal and its audit rows."""
     proposal = _org_proposal(db, proposal_id, auth.org.id)
 
     row = execution_for(db, proposal_id, auth.org.id)
@@ -102,7 +101,6 @@ def list_executions(
     auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ) -> list[ActionExecution]:
-    """Return recent executions of the caller's organisation, newest first."""
     return list(
         db.scalars(
             select(ActionExecution)
