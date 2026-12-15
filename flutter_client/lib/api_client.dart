@@ -1,11 +1,4 @@
 /// Thin HTTP client for the TRACEGUARD API.
-///
-/// Base URL defaults to http://localhost:8000. Override it at build time:
-///   flutter run -d chrome --dart-define=API_BASE_URL=http://127.0.0.1:8000
-///
-/// Every data request sends the session token as `Authorization: Bearer`.
-/// A 401 means the session ended: `onUnauthorized` is called so the app can
-/// return to the welcome screen.
 library;
 
 import 'dart:convert';
@@ -26,8 +19,6 @@ class ApiClient {
   ApiClient({String? baseUrl, this.token, this.onUnauthorized})
       : baseUrl = baseUrl ?? _defaultBaseUrl();
 
-  /// Use the build-time override, then the page origin when the client is
-  /// served from a host (for example a preview), else the local API.
   static String _defaultBaseUrl() {
     const fromEnv = String.fromEnvironment('API_BASE_URL');
     if (fromEnv.isNotEmpty) return fromEnv;
@@ -40,10 +31,8 @@ class ApiClient {
 
   final String baseUrl;
 
-  /// The current session token, or null before sign-in.
   String? token;
 
-  /// Called when the API answers 401 (session expired or revoked).
   void Function()? onUnauthorized;
 
   Map<String, String> _headers({bool authenticated = true, bool json = true}) {
@@ -55,11 +44,6 @@ class ApiClient {
     return headers;
   }
 
-  // -------------------------------------------------------------------------
-  // Accounts
-  // -------------------------------------------------------------------------
-
-  /// Create a new organisation and its owner, then sign in.
   Future<AuthSession> register({
     required String orgName,
     required String fullName,
@@ -81,7 +65,6 @@ class ApiClient {
     return AuthSession.fromJson(body as Map<String, dynamic>);
   }
 
-  /// Sign in with email and password.
   Future<AuthSession> login({
     required String email,
     required String password,
@@ -95,7 +78,6 @@ class ApiClient {
     return AuthSession.fromJson(body as Map<String, dynamic>);
   }
 
-  /// Set a password from a one-time invite code, then sign in.
   Future<AuthSession> acceptInvite({
     required String inviteToken,
     required String password,
@@ -109,12 +91,10 @@ class ApiClient {
     return AuthSession.fromJson(body as Map<String, dynamic>);
   }
 
-  /// Revoke the current session on the server.
   Future<void> logout() async {
     await _send('POST', Uri.parse('$baseUrl/api/auth/logout'), body: const {});
   }
 
-  /// The signed-in user, organisation and permissions.
   Future<MeInfo> me() async {
     final response = await _get(Uri.parse('$baseUrl/api/auth/me'));
     if (response is! Map<String, dynamic>) {
@@ -123,11 +103,6 @@ class ApiClient {
     return MeInfo.fromJson(response);
   }
 
-  // -------------------------------------------------------------------------
-  // Team (admin and owner)
-  // -------------------------------------------------------------------------
-
-  /// List the users of the organisation.
   Future<List<AuthUser>> fetchUsers() async {
     final response = await _get(Uri.parse('$baseUrl/api/users'));
     if (response is! List) {
@@ -139,7 +114,6 @@ class ApiClient {
         .toList();
   }
 
-  /// Create a user and get a one-time set-password code to share.
   Future<CreatedUserInvite> createUser({
     required String email,
     required String fullName,
@@ -154,7 +128,6 @@ class ApiClient {
     return CreatedUserInvite.fromJson(body as Map<String, dynamic>);
   }
 
-  /// Change a user's role, name or active flag.
   Future<AuthUser> updateUser(
     int userId, {
     String? role,
@@ -173,11 +146,6 @@ class ApiClient {
     return AuthUser.fromJson(body as Map<String, dynamic>);
   }
 
-  // -------------------------------------------------------------------------
-  // Ingest keys (data sources; admin and owner)
-  // -------------------------------------------------------------------------
-
-  /// List the ingest keys of the organisation. The secret is never returned.
   Future<List<IngestKey>> fetchIngestKeys() async {
     final response = await _get(Uri.parse('$baseUrl/api/ingest-keys'));
     if (response is! List) {
@@ -189,7 +157,6 @@ class ApiClient {
         .toList();
   }
 
-  /// Create an ingest key. The plain key is in the answer and shown once.
   Future<CreatedIngestKey> createIngestKey(String name) async {
     final body = await _send(
       'POST',
@@ -200,18 +167,99 @@ class ApiClient {
     return CreatedIngestKey.fromJson(body as Map<String, dynamic>);
   }
 
-  /// Revoke an ingest key. It stops working at once.
   Future<IngestKey> revokeIngestKey(int keyId) async {
     final body =
         await _send('DELETE', Uri.parse('$baseUrl/api/ingest-keys/$keyId'));
     return IngestKey.fromJson(body as Map<String, dynamic>);
   }
 
-  // -------------------------------------------------------------------------
-  // Security data
-  // -------------------------------------------------------------------------
+  Future<List<Connector>> fetchConnectors() async {
+    final response = await _get(Uri.parse('$baseUrl/api/connectors'));
+    if (response is! List) {
+      throw ApiException('Unexpected response from the connector list.');
+    }
+    return response
+        .whereType<Map<String, dynamic>>()
+        .map(Connector.fromJson)
+        .toList();
+  }
 
-  /// Load anomalies, highest score first.
+  Future<Connector> createConnector({
+    required String type,
+    required String name,
+    Map<String, dynamic>? config,
+    bool enabled = false,
+    bool dryRun = true,
+    bool allowAnalysts = false,
+  }) async {
+    final body = await _send(
+      'POST',
+      Uri.parse('$baseUrl/api/connectors'),
+      body: {
+        'type': type,
+        'name': name,
+        'config': config ?? <String, dynamic>{},
+        'enabled': enabled,
+        'dry_run': dryRun,
+        'allow_analysts': allowAnalysts,
+      },
+      expected: 201,
+    );
+    return Connector.fromJson(body as Map<String, dynamic>);
+  }
+
+  Future<Connector> updateConnector(
+    int id, {
+    String? name,
+    Map<String, dynamic>? config,
+    bool? enabled,
+    bool? dryRun,
+    bool? allowAnalysts,
+  }) async {
+    final payload = <String, dynamic>{};
+    if (name != null) payload['name'] = name;
+    if (config != null) payload['config'] = config;
+    if (enabled != null) payload['enabled'] = enabled;
+    if (dryRun != null) payload['dry_run'] = dryRun;
+    if (allowAnalysts != null) payload['allow_analysts'] = allowAnalysts;
+    final body = await _send(
+      'PATCH',
+      Uri.parse('$baseUrl/api/connectors/$id'),
+      body: payload,
+    );
+    return Connector.fromJson(body as Map<String, dynamic>);
+  }
+
+  Future<Connector> deleteConnector(int id) async {
+    final body = await _send(
+      'DELETE',
+      Uri.parse('$baseUrl/api/connectors/$id'),
+    );
+    return Connector.fromJson(body as Map<String, dynamic>);
+  }
+
+  Future<ConnectorTestResult> testConnector(int id, {bool? dryRun}) async {
+    final payload = <String, dynamic>{};
+    if (dryRun != null) payload['dry_run'] = dryRun;
+    final body = await _send(
+      'POST',
+      Uri.parse('$baseUrl/api/connectors/$id/test'),
+      body: payload.isEmpty ? const {} : payload,
+    );
+    return ConnectorTestResult.fromJson(body as Map<String, dynamic>);
+  }
+
+  Future<List<AvailableConnector>> fetchAvailableConnectors() async {
+    final response = await _get(Uri.parse('$baseUrl/api/connectors/available'));
+    if (response is! List) {
+      throw ApiException('Unexpected response from the available connectors.');
+    }
+    return response
+        .whereType<Map<String, dynamic>>()
+        .map(AvailableConnector.fromJson)
+        .toList();
+  }
+
   Future<List<Anomaly>> fetchAnomalies({String? severity}) async {
     final uri = Uri.parse('$baseUrl/api/anomalies').replace(
       queryParameters: severity == null ? null : {'severity': severity},
@@ -226,7 +274,6 @@ class ApiClient {
         .toList();
   }
 
-  /// Load one anomaly with its evidence and event.
   Future<AnomalyDetail> fetchAnomaly(int id) async {
     final response = await _get(Uri.parse('$baseUrl/api/anomalies/$id'));
     if (response is! Map<String, dynamic>) {
@@ -235,7 +282,6 @@ class ApiClient {
     return AnomalyDetail.fromJson(response);
   }
 
-  /// Load every entity that has a footprint, new edges first.
   Future<List<FootprintSummary>> fetchFootprints() async {
     final response = await _get(Uri.parse('$baseUrl/api/footprints'));
     if (response is! List) {
@@ -247,7 +293,6 @@ class ApiClient {
         .toList();
   }
 
-  /// Load one entity footprint: its known edges and its new edges.
   Future<FootprintDetail> fetchFootprint(String entityKey) async {
     final response = await _get(
       Uri.parse('$baseUrl/api/footprints/${Uri.encodeComponent(entityKey)}'),
@@ -258,7 +303,6 @@ class ApiClient {
     return FootprintDetail.fromJson(response);
   }
 
-  /// Load every attack path, highest risk first.
   Future<List<AttackPathSummary>> fetchAttackPaths() async {
     final response = await _get(Uri.parse('$baseUrl/api/attack-paths'));
     if (response is! List) {
@@ -270,7 +314,6 @@ class ApiClient {
         .toList();
   }
 
-  /// Load one attack path with its ordered steps.
   Future<AttackPathDetail> fetchAttackPath(int id) async {
     final response = await _get(Uri.parse('$baseUrl/api/attack-paths/$id'));
     if (response is! Map<String, dynamic>) {
@@ -279,7 +322,6 @@ class ApiClient {
     return AttackPathDetail.fromJson(response);
   }
 
-  /// Load proposals. The approval queue asks for pending ones.
   Future<List<ProposedAction>> fetchProposals({
     String? status = 'pending',
     int? anomalyId,
@@ -299,7 +341,6 @@ class ApiClient {
         .toList();
   }
 
-  /// Load one proposal with its audit trail.
   Future<ProposalDetail> fetchProposal(int id) async {
     final response = await _get(Uri.parse('$baseUrl/api/proposals/$id'));
     if (response is! Map<String, dynamic>) {
@@ -308,7 +349,6 @@ class ApiClient {
     return ProposalDetail.fromJson(response);
   }
 
-  /// Approve one pending proposal. A 409 means it was already decided.
   Future<ProposedAction> approveProposal(int id, {String? note}) async {
     final body = await _send(
       'POST',
@@ -318,7 +358,6 @@ class ApiClient {
     return ProposedAction.fromJson(body as Map<String, dynamic>);
   }
 
-  /// Reject one pending proposal. The backend requires a note.
   Future<ProposedAction> rejectProposal(int id, {required String note}) async {
     final body = await _send(
       'POST',
@@ -328,17 +367,22 @@ class ApiClient {
     return ProposedAction.fromJson(body as Map<String, dynamic>);
   }
 
-  /// Run one approved proposal. A 409 means it is not approved yet.
-  Future<ActionExecution> executeProposal(int id) async {
-    final body = await _send(
+  Future<ActionExecution> executeProposal(
+    int id, {
+    bool? dryRun,
+    int? connectorId,
+  }) async {
+    final body = <String, dynamic>{};
+    if (dryRun != null) body['dry_run'] = dryRun;
+    if (connectorId != null) body['connector_id'] = connectorId;
+    final response = await _send(
       'POST',
       Uri.parse('$baseUrl/api/proposals/$id/execute'),
-      body: const {},
+      body: body,
     );
-    return ActionExecution.fromJson(body as Map<String, dynamic>);
+    return ActionExecution.fromJson(response as Map<String, dynamic>);
   }
 
-  /// Load the execution state and the audit rows of one proposal.
   Future<ProposalExecutionState> fetchProposalExecution(int id) async {
     final response = await _get(Uri.parse('$baseUrl/api/proposals/$id/execution'));
     if (response is! Map<String, dynamic>) {
@@ -347,7 +391,6 @@ class ApiClient {
     return ProposalExecutionState.fromJson(response);
   }
 
-  /// Load the incident report from the current data.
   Future<IncidentReport> fetchIncidentReport() async {
     final response = await _get(Uri.parse('$baseUrl/api/reports/incident'));
     if (response is! Map<String, dynamic>) {
@@ -356,7 +399,6 @@ class ApiClient {
     return IncidentReport.fromJson(response);
   }
 
-  /// Ask the backend to rescan all stored events of this organisation.
   Future<int> runEngine() async {
     final body = await _send(
       'POST',
@@ -368,10 +410,6 @@ class ApiClient {
     }
     return (body['anomalies_found'] as num?)?.toInt() ?? 0;
   }
-
-  // -------------------------------------------------------------------------
-  // Transport
-  // -------------------------------------------------------------------------
 
   Future<dynamic> _get(Uri uri) async {
     final response =
