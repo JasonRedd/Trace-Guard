@@ -42,7 +42,7 @@ ALLOWED_STATUSES = {"pending", "approved", "rejected", "executed"}
 _analyst = require_role("analyst", "approve, reject or run actions")
 
 
-def _audit_rows(db: Session, proposal_id: int, org_id: int) -> list[ProposalAudit]:
+def _audit_rows(db, proposal_id, org_id):
     return list(
         db.scalars(
             select(ProposalAudit)
@@ -55,7 +55,7 @@ def _audit_rows(db: Session, proposal_id: int, org_id: int) -> list[ProposalAudi
     )
 
 
-def _org_proposal(db: Session, proposal_id: int, org_id: int) -> ProposedAction:
+def _org_proposal(db, proposal_id, org_id):
     proposal = db.scalar(
         select(ProposedAction).where(
             ProposedAction.id == proposal_id, ProposedAction.org_id == org_id
@@ -68,20 +68,13 @@ def _org_proposal(db: Session, proposal_id: int, org_id: int) -> ProposedAction:
 
 @router.get("/proposals", response_model=list[ProposalOut])
 def list_proposals(
-    status: str = Query(
-        default="pending",
-        description="pending, approved, rejected, executed or all",
-    ),
+    status: str = Query(default="pending", description="pending, approved, rejected, executed or all"),
     anomaly_id: int | None = Query(default=None, description="Only proposals for one anomaly"),
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ) -> list[ProposedAction]:
-    """Return proposals of the caller's organisation, newest first.
-
-    The default view is the queue itself: pending proposals only.
-    """
     if status != "all" and status not in ALLOWED_STATUSES:
         raise HTTPException(
             status_code=422,
@@ -99,40 +92,22 @@ def list_proposals(
 
 
 @router.get("/proposals/{proposal_id}", response_model=ProposalDetailOut)
-def get_proposal(
-    proposal_id: int,
-    auth: AuthContext = Depends(get_auth_context),
-    db: Session = Depends(get_db),
-) -> ProposalDetailOut:
-    """Return one proposal and its full audit trail."""
+def get_proposal(proposal_id, auth=Depends(get_auth_context), db=Depends(get_db)):
     proposal = _org_proposal(db, proposal_id, auth.org.id)
     return ProposalDetailOut(
         proposal=ProposalOut.model_validate(proposal),
-        audit=[
-            ProposalAuditOut.model_validate(row)
-            for row in _audit_rows(db, proposal_id, auth.org.id)
-        ],
+        audit=[ProposalAuditOut.model_validate(row) for row in _audit_rows(db, proposal_id, auth.org.id)],
     )
 
 
 @router.get("/proposals/{proposal_id}/audit", response_model=list[ProposalAuditOut])
-def get_proposal_audit(
-    proposal_id: int,
-    auth: AuthContext = Depends(get_auth_context),
-    db: Session = Depends(get_db),
-) -> list[ProposalAudit]:
-    """Return the audit trail of one proposal, oldest row first."""
+def get_proposal_audit(proposal_id, auth=Depends(get_auth_context), db=Depends(get_db)):
     _org_proposal(db, proposal_id, auth.org.id)
     return _audit_rows(db, proposal_id, auth.org.id)
 
 
 @router.get("/audit/recent", response_model=list[ProposalAuditOut])
-def recent_activity(
-    limit: int = Query(default=50, ge=1, le=500),
-    auth: AuthContext = Depends(get_auth_context),
-    db: Session = Depends(get_db),
-) -> list[ProposalAudit]:
-    """Return the most recent proposal state changes of the caller's organisation."""
+def recent_activity(limit=Query(default=50, ge=1, le=500), auth=Depends(get_auth_context), db=Depends(get_db)):
     return list(
         db.scalars(
             select(ProposalAudit)
@@ -143,21 +118,7 @@ def recent_activity(
     )
 
 
-def _decide(
-    db: Session,
-    proposal_id: int,
-    new_status: str,
-    actor: str,
-    note: str | None,
-    org_id: int,
-) -> ProposedAction:
-    """Move one pending proposal to a decision state, atomically.
-
-    The UPDATE only matches a row of this org that is still ``pending``. If it
-    matches no row, another request already decided the proposal (or it does
-    not exist in this org), and the caller gets 404 or 409. The audit row is
-    appended in the same transaction as the status change.
-    """
+def _decide(db, proposal_id, new_status, actor, note, org_id):
     result = db.execute(
         update(ProposedAction)
         .where(
@@ -203,12 +164,6 @@ def bulk_approve(
     auth: AuthContext = Depends(_analyst),
     db: Session = Depends(get_db),
 ) -> BulkApproveOut:
-    """Approve several proposals in one transaction.
-
-    The operation is all-or-nothing. If any proposal is missing from this
-    organisation or already decided, nothing changes and the response is 404
-    or 409.
-    """
     ids = list(dict.fromkeys(payload.proposal_ids))
     proposals = list(
         db.scalars(
@@ -248,7 +203,6 @@ def bulk_approve(
             )
         )
         if result.rowcount != 1:
-            # A concurrent request decided one of the rows after our check.
             db.rollback()
             raise HTTPException(
                 status_code=409,
@@ -277,19 +231,21 @@ def approve_proposal(
     executor: ActionExecutor = Depends(get_executor),
     db: Session = Depends(get_db),
 ) -> ProposedAction:
-    """Approve one pending proposal.
-
-    Approval never runs the action by itself. ``{"execute": true}`` asks for
-    an approve-and-execute in one request, and that flag is off by default.
-    """
     note = payload.note if payload else None
     actor = auth.user.email
     proposal = _decide(db, proposal_id, "approved", actor, note, auth.org.id)
 
     if payload is not None and payload.execute:
-        # A failed execution raises 500 after it stores the failed row; the
-        # approval itself stays in place, so the analyst can retry safely.
-        execute_proposal(db, proposal_id, actor, auth.org.id, payload.dry_run, executor)
+        execute_proposal(
+            db,
+            proposal_id,
+            actor,
+            auth.org.id,
+            payload.dry_run,
+            executor,
+            connector_id=payload.connector_id,
+            actor_role=auth.user.role,
+        )
         db.refresh(proposal)
     return proposal
 
@@ -301,5 +257,4 @@ def reject_proposal(
     auth: AuthContext = Depends(_analyst),
     db: Session = Depends(get_db),
 ) -> ProposedAction:
-    """Reject one pending proposal. A note is required."""
     return _decide(db, proposal_id, "rejected", auth.user.email, payload.note, auth.org.id)
