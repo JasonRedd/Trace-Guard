@@ -22,6 +22,7 @@ from ..models import (
     AttackPath,
     AttackPathStep,
     BehaviourBaseline,
+    Connector,
     ExecutionAudit,
     FootprintEdge,
     IngestApiKey,
@@ -40,7 +41,6 @@ router = APIRouter(prefix="/api/org", tags=["organisation"])
 
 PLANS = ("free", "team", "business", "enterprise")
 
-# Children first, so foreign keys never block a delete.
 _ORG_TABLES = (
     ExecutionAudit,
     ActionExecution,
@@ -64,7 +64,6 @@ _ORG_TABLES = (
 
 @router.get("", response_model=OrgOut)
 def get_org(auth: AuthContext = Depends(get_auth_context)) -> Organisation:
-    """The caller's own organisation."""
     return auth.org
 
 
@@ -74,7 +73,6 @@ def update_org(
     auth: AuthContext = Depends(require_role("owner", "change the organisation or its plan")),
     db: Session = Depends(get_db),
 ) -> Organisation:
-    """Rename the organisation or change its plan. Owner only."""
     org = auth.org
     if payload.name is not None:
         name = payload.name.strip()
@@ -98,7 +96,6 @@ def delete_org(
     auth: AuthContext = Depends(require_role("owner", "delete the organisation")),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Delete the caller's organisation and every row that belongs to it."""
     org_id = auth.org.id
     name = auth.org.name
     for model in _ORG_TABLES:
