@@ -1,9 +1,4 @@
 /// Home shell: five tabs - anomalies, approvals, footprints, paths, report.
-///
-/// A slim account bar at the top shows the organisation and the signed-in
-/// user. Its menu opens the Team screen (admins and owners only) and has the
-/// Sign out action. Each screen keeps its own Scaffold, so it looks the same
-/// whether it is opened from the tab bar or pushed on top of another screen.
 library;
 
 import 'package:flutter/material.dart';
@@ -13,6 +8,7 @@ import '../models.dart';
 import 'anomaly_list_screen.dart';
 import 'approval_queue_screen.dart';
 import 'attack_path_list_screen.dart';
+import 'connectors_screen.dart';
 import 'data_sources_screen.dart';
 import 'footprint_list_screen.dart';
 import 'report_screen.dart';
@@ -54,11 +50,21 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
+  void _openConnectors() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ConnectorsScreen(api: widget.api, me: widget.me),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final canManage = widget.me.can('manage_users');
     final canManageKeys = widget.me.can('manage_ingest_keys');
+    final canManageConnectors =
+        widget.me.can('manage_connectors') || widget.me.can('manage_users');
     return Scaffold(
       body: Column(
         children: [
@@ -86,6 +92,7 @@ class _HomeShellState extends State<HomeShell> {
                       onSelected: (value) {
                         if (value == 'team') _openTeam();
                         if (value == 'data_sources') _openDataSources();
+                        if (value == 'connectors') _openConnectors();
                         if (value == 'signout') widget.onSignOut();
                       },
                       itemBuilder: (context) => [
@@ -127,6 +134,16 @@ class _HomeShellState extends State<HomeShell> {
                               contentPadding: EdgeInsets.zero,
                               leading: Icon(Icons.sensors_outlined),
                               title: Text('Data sources'),
+                            ),
+                          ),
+                        if (canManageConnectors)
+                          const PopupMenuItem<String>(
+                            value: 'connectors',
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.link_outlined),
+                              title: Text('Connectors'),
                             ),
                           ),
                         const PopupMenuItem<String>(
@@ -201,7 +218,6 @@ class _HomeShellState extends State<HomeShell> {
         selectedIndex: _index,
         onDestinationSelected: (index) => setState(() {
           _index = index;
-          // Opening the report refreshes it, so a new execution shows up.
           if (index == 4) _reportToken++;
         }),
         destinations: const [
