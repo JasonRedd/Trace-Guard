@@ -149,4 +149,132 @@ def _session_state_error(db, row, now):
 
 
 def get_auth_context(request, authorization=None, db=Depends(get_db)):
-    pass
+    if not authorization or not authorization.strip():
+        raise _unauthorized("Not signed in. Send 'Authorization: Bearer <token>'.")
+    scheme, _, token = authorization.strip().partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise _unauthorized("Not signed in. Send 'Authorization: Bearer <token>'.")
+    token = token.strip()
+    row = db.scalar(select(UserSession).where(UserSession.token_hash == hash_token(token)))
+    if row is None:
+        raise _unauthorized("This session is not valid. Sign in again.")
+    now = utcnow()
+    problem = _session_state_error(db, row, now)
+    if problem is not None:
+        raise _unauthorized(problem)
+    user = db.get(User, row.user_id)
+    org = db.get(Organisation, row.org_id)
+    assert user is not None and org is not None
+    row.last_seen_at = now
+    row.idle_expires_at = min(
+        now + timedelta(hours=config.SESSION_IDLE_HOURS), as_utc(row.expires_at)
+    )
+    db.commit()
+    return AuthContext(user=user, org=org, session=row, token=token)
+
+
+def require_role(minimum, action):
+    def dependency(auth=Depends(get_auth_context)):
+        if not role_at_least(auth.user.role, minimum):
+            allowed = [role for role in ROLES if role_at_least(role, minimum)]
+            allowed_text = ", ".join(allowed[:-1]) + " or " + allowed[-1]
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"Your role '{auth.user.role}' is not allowed to {action}. "
+                    f"This needs a role of {allowed_text}."
+                ),
+            )
+        return auth
+    return dependency
+
+
+def lockout_seconds_left(db, email, ip, now=None):
+    now = now or utcnow()
+    window = timedelta(minutes=config.LOGIN_ATTEMPT_WINDOW_MINUTES)
+    seconds = 0
+    for column, value in ((LoginAttempt.email, email), (LoginAttempt.ip, ip)):
+        last_success = db.scalar(
+            select(func.max(LoginAttempt.created_at)).where(
+                column == value, LoginAttempt.success.is_(True)
+            )
+        )
+        since = now - window
+        if last_success is not None:
+            success_at = as_utc(last_success)
+            assert success_at is not None
+            if success_at > since:
+                since = success_at
+        failures = list(
+            db.scalars(
+                select(LoginAttempt.created_at)
+                .where(
+                    column == value,
+                    LoginAttempt.success.is_(False),
+                    LoginAttempt.created_at >= since,
+                )
+                .order_by(LoginAttempt.created_at.desc(), LoginAttempt.id.desc())
+            )
+        )
+        if len(failures) >= config.LOGIN_MAX_FAILURES:
+            latest = as_utc(failures[0])
+            assert latest is not None
+            until = latest + timedelta(minutes=config.LOGIN_LOCKOUT_MINUTES)
+            remaining = int((until - now).total_seconds())
+            if remaining > 0:
+                seconds = max(seconds, remaining)
+    return seconds
+
+
+def record_login_attempt(db, email, ip, success):
+    db.add(LoginAttempt(email=email, ip=ip, success=success, created_at=utcnow()))
+    db.commit()
+
+
+def locked_response(seconds):
+    minutes = max(1, (seconds + 59) // 60)
+    return HTTPException(
+        status_code=429,
+        detail=(
+            "Too many failed sign-in attempts. "
+            f"Try again in {minutes} minute{'s' if minutes != 1 else ''}."
+        ),
+        headers={"Retry-After": str(seconds)},
+    )
+
+
+def create_invite(db, user):
+    now = utcnow()
+    token = generate_token()
+    invite = UserInvite(
+        org_id=user.org_id,
+        user_id=user.id,
+        token_hash=hash_token(token),
+        created_at=now,
+        expires_at=now + timedelta(hours=config.INVITE_EXPIRE_HOURS),
+    )
+    db.add(invite)
+    db.flush()
+    return token, invite
+
+
+def get_ingest_key(x_api_key=None, db=Depends(get_db)):
+    if not x_api_key or not x_api_key.strip():
+        raise _unauthorized(
+            "An ingest API key is required. Send it in the X-API-Key header."
+        )
+    key = db.scalar(
+        select(IngestApiKey).where(IngestApiKey.key_hash == hash_token(x_api_key.strip()))
+    )
+    if key is None or key.revoked_at is not None:
+        raise _unauthorized("The ingest API key is not valid.")
+    org = db.get(Organisation, key.org_id)
+    if org is None or not org.is_active:
+        raise _unauthorized("The organisation of this ingest API key is not active.")
+    return key
+
+
+def get_ingest_org(key=Depends(get_ingest_key), db=Depends(get_db)):
+    org = db.get(Organisation, key.org_id)
+    assert org is not None
+    return org
