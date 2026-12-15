@@ -15,6 +15,7 @@ class SessionStore {
             );
 
   static const _tokenKey = 'traceguard_session_token';
+  static const _onboardingKey = 'traceguard_onboarding_done';
   final FlutterSecureStorage _storage;
 
   Future<String?> readToken() async {
@@ -35,6 +36,22 @@ class SessionStore {
       await _storage.delete(key: _tokenKey);
     } catch (_) {
       // Nothing to clear when storage is unavailable.
+    }
+  }
+
+  Future<bool> onboardingDone() async {
+    try {
+      return await _storage.read(key: _onboardingKey) == '1';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> setOnboardingDone() async {
+    try {
+      await _storage.write(key: _onboardingKey, value: '1');
+    } catch (_) {
+      // Ignore storage failures.
     }
   }
 }
