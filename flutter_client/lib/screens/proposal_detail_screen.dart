@@ -22,12 +22,54 @@ class ProposalDetailScreen extends StatefulWidget {
 }
 
 class _ProposalDetailScreenState extends State<ProposalDetailScreen> {
-  late Future<ProposalDetail> _future;
+  late Future<ProposalDetail> _proposalFuture;
+  late Future<ProposalExecutionState> _executionFuture;
+  late Future<List<AvailableConnector>> _connectorsFuture;
+  int? _selectedConnectorId;
+  bool _running = false;
 
   @override
   void initState() {
     super.initState();
-    _future = widget.api.fetchProposal(widget.proposalId);
+    _proposalFuture = widget.api.fetchProposal(widget.proposalId);
+    _executionFuture = widget.api.fetchProposalExecution(widget.proposalId);
+    _connectorsFuture = widget.api.fetchAvailableConnectors();
+  }
+
+  void _reload() {
+    setState(() {
+      _proposalFuture = widget.api.fetchProposal(widget.proposalId);
+      _executionFuture = widget.api.fetchProposalExecution(widget.proposalId);
+      _connectorsFuture = widget.api.fetchAvailableConnectors();
+    });
+  }
+
+  Future<void> _run(ProposalDetail detail) async {
+    setState(() => _running = true);
+    try {
+      final execution = await widget.api.executeProposal(
+        widget.proposalId,
+        connectorId: _selectedConnectorId,
+      );
+      if (!mounted) return;
+      _reload();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            execution.success
+                ? '${execution.dryRun ? "Dry run" : (execution.connectorType == null ? "Simulated run" : "Real run")} done: ${execution.message}'
+                : 'Execution failed: ${execution.message}',
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not execute: $error')),
+      );
+    } finally {
+      if (mounted) setState(() => _running = false);
+    }
   }
 
   @override
@@ -35,7 +77,7 @@ class _ProposalDetailScreenState extends State<ProposalDetailScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('Proposal and audit trail')),
       body: FutureBuilder<ProposalDetail>(
-        future: _future,
+        future: _proposalFuture,
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Center(child: CircularProgressIndicator());
@@ -77,6 +119,17 @@ class _ProposalDetailScreenState extends State<ProposalDetailScreen> {
                 ),
               ),
               const SizedBox(height: 12),
+              _ExecutionSection(
+                api: widget.api,
+                proposal: detail.proposal,
+                executionFuture: _executionFuture,
+                connectorsFuture: _connectorsFuture,
+                selectedConnectorId: _selectedConnectorId,
+                running: _running,
+                onSelectConnector: (id) => setState(() => _selectedConnectorId = id),
+                onRun: () => _run(detail),
+              ),
+              const SizedBox(height: 12),
               _Section(
                 title: 'Audit trail (${detail.audit.length})',
                 child: Column(
@@ -85,6 +138,118 @@ class _ProposalDetailScreenState extends State<ProposalDetailScreen> {
                   ],
                 ),
               ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _ExecutionSection extends StatelessWidget {
+  const _ExecutionSection({
+    required this.api,
+    required this.proposal,
+    required this.executionFuture,
+    required this.connectorsFuture,
+    required this.selectedConnectorId,
+    required this.running,
+    required this.onSelectConnector,
+    required this.onRun,
+  });
+
+  final ApiClient api;
+  final ProposedAction proposal;
+  final Future<ProposalExecutionState> executionFuture;
+  final Future<List<AvailableConnector>> connectorsFuture;
+  final int? selectedConnectorId;
+  final bool running;
+  final ValueChanged<int?> onSelectConnector;
+  final VoidCallback onRun;
+
+  @override
+  Widget build(BuildContext context) {
+    return _Section(
+      title: 'Execution',
+      child: FutureBuilder<ProposalExecutionState>(
+        future: executionFuture,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          final state = snapshot.data;
+          final executed = state?.executed ?? false;
+          final execution = state?.execution;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (executed && execution != null) ...[
+                _Line('Status', execution.status),
+                _Line(
+                  'Mode',
+                  execution.dryRun
+                      ? 'Dry run'
+                      : (execution.connectorType == null
+                          ? 'Simulated run'
+                          : 'Real run'),
+                ),
+                _Line('Connector', execution.connectorName ?? 'Simulated executor'),
+                _Line('Executed by', execution.executedBy),
+                _Line('Message', execution.message),
+                if (execution.error != null && execution.error!.isNotEmpty)
+                  _Line('Error', execution.error!),
+              ] else ...[
+                Text(
+                  proposal.isApproved
+                      ? 'Approved. Choose a connector (or leave empty for the '
+                          'simulated executor) and run the action.'
+                      : 'Approve the proposal before you can run it.',
+                ),
+                const SizedBox(height: 8),
+                if (proposal.isApproved) ...[
+                  FutureBuilder<List<AvailableConnector>>(
+                    future: connectorsFuture,
+                    builder: (context, csnapshot) {
+                      final connectors =
+                          csnapshot.data ?? const <AvailableConnector>[];
+                      if (connectors.isEmpty) {
+                        return const Text(
+                          'No enabled connectors. The simulated executor will run.',
+                          style: TextStyle(fontSize: 12),
+                        );
+                      }
+                      return DropdownButtonFormField<int?>(
+                        value: selectedConnectorId,
+                        decoration: const InputDecoration(
+                          labelText: 'Connector (optional)',
+                          border: OutlineInputBorder(),
+                        ),
+                        items: [
+                          const DropdownMenuItem<int?>(
+                            value: null,
+                            child: Text('Simulated executor'),
+                          ),
+                          for (final c in connectors)
+                            DropdownMenuItem<int?>(
+                              value: c.id,
+                              child: Text('${c.name} (${c.type})'),
+                            ),
+                        ],
+                        onChanged: onSelectConnector,
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  if (running)
+                    const LinearProgressIndicator()
+                  else
+                    FilledButton.icon(
+                      onPressed: onRun,
+                      icon: const Icon(Icons.play_arrow, size: 18),
+                      label: const Text('Run action'),
+                    ),
+                ],
+              ],
             ],
           );
         },
