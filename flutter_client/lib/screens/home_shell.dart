@@ -13,6 +13,7 @@ import '../models.dart';
 import 'anomaly_list_screen.dart';
 import 'approval_queue_screen.dart';
 import 'attack_path_list_screen.dart';
+import 'data_sources_screen.dart';
 import 'footprint_list_screen.dart';
 import 'report_screen.dart';
 import 'team_screen.dart';
@@ -45,10 +46,19 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
+  void _openDataSources() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => DataSourcesScreen(api: widget.api, me: widget.me),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final canManage = widget.me.can('manage_users');
+    final canManageKeys = widget.me.can('manage_ingest_keys');
     return Scaffold(
       body: Column(
         children: [
@@ -75,6 +85,7 @@ class _HomeShellState extends State<HomeShell> {
                       tooltip: 'Account',
                       onSelected: (value) {
                         if (value == 'team') _openTeam();
+                        if (value == 'data_sources') _openDataSources();
                         if (value == 'signout') widget.onSignOut();
                       },
                       itemBuilder: (context) => [
@@ -106,6 +117,16 @@ class _HomeShellState extends State<HomeShell> {
                               contentPadding: EdgeInsets.zero,
                               leading: Icon(Icons.group_outlined),
                               title: Text('Team'),
+                            ),
+                          ),
+                        if (canManageKeys)
+                          const PopupMenuItem<String>(
+                            value: 'data_sources',
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.sensors_outlined),
+                              title: Text('Data sources'),
                             ),
                           ),
                         const PopupMenuItem<String>(

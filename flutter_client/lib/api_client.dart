@@ -174,6 +174,40 @@ class ApiClient {
   }
 
   // -------------------------------------------------------------------------
+  // Ingest keys (data sources; admin and owner)
+  // -------------------------------------------------------------------------
+
+  /// List the ingest keys of the organisation. The secret is never returned.
+  Future<List<IngestKey>> fetchIngestKeys() async {
+    final response = await _get(Uri.parse('$baseUrl/api/ingest-keys'));
+    if (response is! List) {
+      throw ApiException('Unexpected response from the ingest key list.');
+    }
+    return response
+        .whereType<Map<String, dynamic>>()
+        .map(IngestKey.fromJson)
+        .toList();
+  }
+
+  /// Create an ingest key. The plain key is in the answer and shown once.
+  Future<CreatedIngestKey> createIngestKey(String name) async {
+    final body = await _send(
+      'POST',
+      Uri.parse('$baseUrl/api/ingest-keys'),
+      body: {'name': name},
+      expected: 201,
+    );
+    return CreatedIngestKey.fromJson(body as Map<String, dynamic>);
+  }
+
+  /// Revoke an ingest key. It stops working at once.
+  Future<IngestKey> revokeIngestKey(int keyId) async {
+    final body =
+        await _send('DELETE', Uri.parse('$baseUrl/api/ingest-keys/$keyId'));
+    return IngestKey.fromJson(body as Map<String, dynamic>);
+  }
+
+  // -------------------------------------------------------------------------
   // Security data
   // -------------------------------------------------------------------------
 

@@ -324,11 +324,15 @@ def create_invite(db: Session, user: User) -> tuple[str, UserInvite]:
 # ---------------------------------------------------------------------------
 # Ingest API key
 # ---------------------------------------------------------------------------
-def get_ingest_org(
+def get_ingest_key(
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
     db: Session = Depends(get_db),
-) -> Organisation:
-    """FastAPI dependency for the ingest route: the org that owns the key."""
+) -> IngestApiKey:
+    """FastAPI dependency for agent routes: the key row that owns the request.
+
+    A missing key, an unknown key, a revoked key or a key of an inactive
+    organisation gets 401. The caller updates ``last_used_at`` and commits.
+    """
     if not x_api_key or not x_api_key.strip():
         raise _unauthorized(
             "An ingest API key is required. Send it in the X-API-Key header."
@@ -341,6 +345,13 @@ def get_ingest_org(
     org = db.get(Organisation, key.org_id)
     if org is None or not org.is_active:
         raise _unauthorized("The organisation of this ingest API key is not active.")
-    key.last_used_at = utcnow()
-    db.commit()
+    return key
+
+
+def get_ingest_org(
+    key: IngestApiKey = Depends(get_ingest_key), db: Session = Depends(get_db)
+) -> Organisation:
+    """FastAPI dependency for the ingest route: the org that owns the key."""
+    org = db.get(Organisation, key.org_id)
+    assert org is not None  # checked in get_ingest_key
     return org

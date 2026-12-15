@@ -56,6 +56,9 @@ class EventIn(BaseModel):
     event_type: str = Field(min_length=1, max_length=64)
     timestamp: datetime
     user: str | None = None
+    # Source address of the event, for example the remote address of a login.
+    # Optional. When absent, the API uses network.src_ip or asset.ip.
+    src_ip: str | None = Field(default=None, max_length=64)
     asset: AssetRef | None = None
     process: ProcessInfo | None = None
     network: NetworkInfo | None = None
@@ -485,9 +488,34 @@ class IngestKeyOut(BaseModel):
     created_at: datetime
     last_used_at: datetime | None = None
     revoked_at: datetime | None = None
+    # Agent heartbeat and usage counters (Milestone 7).
+    last_seen_at: datetime | None = None
+    agent_hostname: str | None = None
+    agent_version: str | None = None
+    events_received: int = 0
 
 
 class IngestKeyCreatedOut(IngestKeyOut):
     """A new ingest key. ``api_key`` is shown only in this response."""
 
     api_key: str
+
+
+class HeartbeatIn(BaseModel):
+    """One agent heartbeat: the host it runs on and its agent version."""
+
+    hostname: str = Field(min_length=1, max_length=128)
+    agent_version: str = Field(min_length=1, max_length=32)
+    pending: int = Field(default=0, ge=0)
+
+
+class HeartbeatOut(BaseModel):
+    """Answer to a heartbeat: the key is valid and belongs to this org."""
+
+    status: str = "ok"
+    key_name: str
+    organisation: str
+    hostname: str | None = None
+    agent_version: str | None = None
+    events_received: int = 0
+    last_seen_at: datetime | None = None

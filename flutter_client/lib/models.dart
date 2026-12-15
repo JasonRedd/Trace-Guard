@@ -855,6 +855,67 @@ class MeInfo {
       );
 }
 
+/// One ingest API key from `GET /api/ingest-keys`. The secret is never sent.
+class IngestKey {
+  const IngestKey({
+    required this.id,
+    required this.name,
+    required this.prefix,
+    required this.createdAt,
+    required this.lastUsedAt,
+    required this.lastSeenAt,
+    required this.agentHostname,
+    required this.agentVersion,
+    required this.eventsReceived,
+    required this.revokedAt,
+  });
+
+  final int id;
+  final String name;
+  final String prefix;
+  final DateTime createdAt;
+  final DateTime? lastUsedAt;
+  final DateTime? lastSeenAt;
+  final String? agentHostname;
+  final String? agentVersion;
+  final int eventsReceived;
+  final DateTime? revokedAt;
+
+  bool get isRevoked => revokedAt != null;
+
+  factory IngestKey.fromJson(Map<String, dynamic> json) => IngestKey(
+        id: (json['id'] as num).toInt(),
+        name: json['name'] as String? ?? '',
+        prefix: json['prefix'] as String? ?? '',
+        createdAt:
+            DateTime.tryParse((json['created_at'] ?? '') as String)?.toLocal() ??
+                DateTime.now(),
+        lastUsedAt:
+            DateTime.tryParse((json['last_used_at'] ?? '') as String)?.toLocal(),
+        lastSeenAt:
+            DateTime.tryParse((json['last_seen_at'] ?? '') as String)?.toLocal(),
+        agentHostname: json['agent_hostname'] as String?,
+        agentVersion: json['agent_version'] as String?,
+        eventsReceived: (json['events_received'] as num?)?.toInt() ?? 0,
+        revokedAt:
+            DateTime.tryParse((json['revoked_at'] ?? '') as String)?.toLocal(),
+      );
+}
+
+/// A new ingest key. `apiKey` is shown only in this response.
+class CreatedIngestKey {
+  const CreatedIngestKey({required this.key, required this.apiKey});
+
+  final IngestKey key;
+  final String apiKey;
+
+  factory CreatedIngestKey.fromJson(Map<String, dynamic> json) =>
+      CreatedIngestKey(
+        key: IngestKey.fromJson(json),
+        apiKey: json['api_key'] as String? ?? '',
+      );
+}
+
 /// A newly invited user plus the one-time set-password code to share.
 class CreatedUserInvite {
   const CreatedUserInvite({

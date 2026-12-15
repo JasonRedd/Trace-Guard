@@ -21,7 +21,7 @@ firewall.
 Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
 **V. Murari** (UID 111724016044).
 
-## What the project includes (Milestones 1 to 6)
+## What the project includes (Milestones 1 to 7)
 
 - Event ingest API that accepts one event or a list of normalized JSON events.
 - PostgreSQL storage for assets, users, network flows, security events,
@@ -55,6 +55,19 @@ Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
 - Alembic migrations for PostgreSQL (SQLite is kept for the test suite only).
 - Demo seed that creates one demo organisation, one demo owner (password
   printed once) and the same rich demo data inside that organisation.
+- Collector agent (`agent/`, Python 3 standard library only) for Windows and
+  Linux. It reads local log sources, maps each record to the normalized
+  event, and sends batches to `POST /api/ingest` with `X-API-Key`. A per-source
+  checkpoint stops a restart from resending old lines. A local spool keeps
+  events while the API is down.
+- Parsers, one module each: Linux `auth.log` / `secure` (SSH accepted and
+  failed login, invalid user, sudo), Windows Security log (4624, 4625, 4648,
+  4688 via `wevtutil`), generic JSON lines and generic CSV.
+- Agent heartbeat: the key records last seen time, agent host name, agent
+  version and the number of events received. Unknown or revoked keys get 401.
+- Flutter **Data sources** screen (admins and owners): create a key (shown
+  once), show and copy the Linux and Windows setup commands, revoke a key,
+  and see last seen and events received.
 
 ## Folder layout
 
@@ -67,7 +80,7 @@ Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
 │   ├── requirements.txt
 │   ├── pytest.ini
 │   ├── alembic.ini           Alembic settings (the URL comes from DATABASE_URL)
-│   ├── migrations/           schema migrations (0001 initial schema, ...)
+│   ├── migrations/           schema migrations (0001 initial schema, 0002 agent heartbeat)
 │   ├── app/
 │   │   ├── main.py           FastAPI app, health and engine-run endpoint (no startup data)
 │   │   ├── config.py         settings from environment variables
@@ -93,14 +106,33 @@ Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
 │   │       ├── auth.py       register, login, logout, me, refresh, accept-invite
 │   │       ├── users.py      list, invite, change and deactivate users
 │   │       ├── orgs.py       read, rename, change plan, delete the organisation
-│   │       ├── ingest_keys.py create, list and revoke ingest API keys
+│   │       ├── ingest_keys.py list, create and revoke ingest API keys
 │   │       ├── anomalies.py  GET /api/anomalies and detail endpoint
 │   │       ├── footprints.py footprint summary and detail endpoints
 │   │       ├── attack_paths.py attack path list and detail endpoints
 │   │       ├── executions.py execution, execution state and recent executions
 │   │       ├── reports.py    incident report, JSON and Markdown
 │   │       └── proposals.py  approval queue, decisions and audit trail
-│   └── tests/                91 pytest tests (ingest, engine, API, approvals, footprint, paths, execution, report, auth, roles, isolation)
+│   └── tests/                pytest tests (ingest, engine, API, approvals, footprint, paths, execution, report, auth, roles, isolation, agent ingest)
+├── agent/                    collector agent (Python 3.10+, standard library only)
+│   ├── run_agent.py          start the agent: python run_agent.py --config agent.json
+│   ├── config.example.json   config example: URL, key, sources, batch size, poll interval
+│   ├── README.md             short agent setup notes
+│   ├── traceguard_agent/
+│   │   ├── cli.py            arguments, logging, exit codes
+│   │   ├── config.py         config file load and checks
+│   │   ├── normalize.py      NormalizedEvent and the API payload shape
+│   │   ├── checkpoint.py     per-source cursor file, new lines of a log file
+│   │   ├── buffer.py         local spool of events not sent yet
+│   │   ├── client.py         HTTP client (urllib): send events, heartbeat
+│   │   ├── runner.py         poll loop: collect, spool, flush, heartbeat
+│   │   └── parsers/
+│   │       ├── linux_auth.py       auth.log / secure (SSH, invalid user, sudo)
+│   │       ├── windows_security.py Security log XML (4624, 4625, 4648, 4688)
+│   │       ├── generic.py          shared mapping for flat records
+│   │       ├── generic_json.py     one JSON object per line
+│   │       └── generic_csv.py      CSV with a header row
+│   └── tests/                28 pytest tests (parsers, batching, checkpoint, spool, config)
 └── flutter_client/
     ├── pubspec.yaml
     ├── web/index.html
@@ -116,7 +148,8 @@ Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
             ├── register_screen.dart       create an organisation and its owner
             ├── accept_invite_screen.dart  set a password from an invite code
             ├── team_screen.dart           list, invite and deactivate users
-            ├── home_shell.dart            account bar, five tabs, Team and Sign out
+            ├── data_sources_screen.dart   ingest keys, setup commands, revoke, last seen
+            ├── home_shell.dart            account bar, five tabs, Team, Data sources, Sign out
             ├── anomaly_list_screen.dart
             ├── anomaly_detail_screen.dart
             ├── approval_queue_screen.dart
@@ -351,6 +384,12 @@ hash and a short prefix are stored) and revoke them with
 `DELETE /api/ingest-keys/{id}`. Every event, asset, activity user and flow
 created by the call is stamped with the key's organisation.
 
+A key row also shows `last_seen_at`, `agent_hostname`, `agent_version` and
+`events_received`. Ingest and the agent heartbeat update these counters. A
+missing, unknown or revoked key gets **401** on both routes, and a key of an
+inactive organisation gets **401** too. A key can only write to its own
+organisation; it cannot name another organisation in the body.
+
 ### Tenant isolation
 
 The test suite registers two organisations and proves that organisation B
@@ -385,6 +424,7 @@ touches the caller's organisation.
 | PATCH  | `/api/org`                        | Rename or change plan (owner)              |
 | DELETE | `/api/org`                        | Delete the organisation and all its data (owner) |
 | POST   | `/api/ingest`                     | Store one event or a list (X-API-Key)      |
+| POST   | `/api/ingest/heartbeat`           | Agent heartbeat: host, version, pending (X-API-Key) |
 | POST   | `/api/engine/run`                 | Rebuild baselines, rescan events and sync proposals (analyst) |
 | GET    | `/api/anomalies`                  | List anomalies (filters, highest score first) |
 | GET    | `/api/anomalies/{id}`             | One anomaly with evidence and source event |
@@ -898,6 +938,111 @@ The response has the same summary fields plus `steps`. Each step has
 `entity_type`, `entity_key` and `occurred_at`. Steps are in time order. An
 unknown id returns 404.
 
+## Real data in: the collector agent (Milestone 7)
+
+The agent sends real events from a Windows or Linux machine to the API. It
+needs Python 3.10 or newer and only the standard library. There is no pip
+install step.
+
+1. In the Flutter client, open the account menu and select **Data sources**
+   (admins and owners only). Select **Create key**, give it a name such as
+   `web-01 Linux`, and copy the key. It is shown only once.
+2. Copy the machine's config: `cp config.example.json agent.json` in the
+   `agent/` folder. Set `api_base_url` to the API address and `api_key` to
+   the key. Keep only the sources for that machine.
+3. Run `python run_agent.py --config agent.json`. Add `--once` to send one
+   time and exit, or `--check-config` to only check the config file.
+
+On Windows, start PowerShell with **Run as administrator** so the agent can
+read the Security event log. On Linux, run the agent as a user that can read
+`/var/log/auth.log` (or `/var/log/secure`), for example with `sudo`.
+
+### Agent config (`agent/config.example.json`)
+
+```json
+{
+  "api_base_url": "http://localhost:8000",
+  "api_key": "tg_paste_your_key_here",
+  "batch_size": 50,
+  "poll_interval_seconds": 30,
+  "heartbeat_interval_seconds": 300,
+  "state_dir": "state",
+  "sources": [
+    {"name": "linux-auth", "type": "linux_auth", "path": "/var/log/auth.log"},
+    {"name": "windows-security", "type": "windows_security", "max_events": 200},
+    {"name": "app-json", "type": "json_lines", "path": "/var/log/app/events.jsonl"},
+    {"name": "app-csv", "type": "csv", "path": "/var/log/app/events.csv"}
+  ]
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `api_base_url` | API address, for example `http://localhost:8000` |
+| `api_key` | Ingest key (`tg_...`) from the Data sources screen |
+| `batch_size` | Events per POST to `/api/ingest` (default 50) |
+| `poll_interval_seconds` | Seconds between polls (default 30) |
+| `heartbeat_interval_seconds` | Seconds between heartbeats (default 300) |
+| `state_dir` | Folder for `checkpoints.json` and `spool.jsonl` (default `state`) |
+| `sources` | One or more sources. `type` is `linux_auth`, `windows_security`, `json_lines` or `csv`. File sources need `path`. `windows_security` accepts `max_events`. A source can set `hostname` and `os_name` labels. |
+
+### Parser mapping
+
+All timestamps are converted to UTC. `outcome` is stored in `raw.outcome`
+because the API has no outcome column. `src_ip` goes to
+`security_events.src_ip` for every event and to `network.src_ip` when a
+destination is also known (that pair becomes a network flow). `login` and
+`process_start` are the event types the Behaviour and Footprint engines use.
+
+| Source record | `event_type` | user | host | IP | process | outcome |
+|---------------|--------------|------|------|----|---------|---------|
+| Linux sshd `Accepted ...` | `login` | SSH user | host | `src_ip` (remote) | - | `success` |
+| Linux sshd `Failed password ...` | `login_failed` | tried user | host | `src_ip` | - | `failure` |
+| Linux sshd `Invalid user ...` | `login_failed` | tried user | host | `src_ip` | - | `failure` (`raw.reason = invalid_user`) |
+| Linux `sudo ... COMMAND=` | `process_start` | invoking user | host | - | command (`process.name`, `command_line`, `parent = sudo`) | `success` (`raw.target_user`) |
+| Windows 4624 | `login` | `TargetUserName` | `Computer` | `IpAddress` (not local) | - | `success` |
+| Windows 4625 | `login_failed` | `TargetUserName` | `Computer` | `IpAddress` | - | `failure` (`raw.Status`, `raw.SubStatus`) |
+| Windows 4648 | `explicit_credentials` | `TargetUserName` | `Computer` | `IpAddress` | `ProcessName` | `attempted` (`raw.SubjectUserName`, `raw.TargetServerName`) |
+| Windows 4688 | `process_start` | `SubjectUserName` | `Computer` | - | `NewProcessName`, `CommandLine`, `ParentProcessName` | `success` |
+| JSON line / CSV row | `event_type` or `type` | `user` / `username` / `account` | `host` / `hostname` / `computer` | `src_ip`, `dst_ip`, `port`, `bytes_in`, `bytes_out` | `process` / `process_name`, `command` / `command_line` | `outcome` / `result` / `status` |
+
+Machine accounts (names that end with `$`) and local loopback addresses on
+Windows 4624 are skipped. A record without a readable timestamp, and any
+non-event log line, is skipped and counted in the log.
+
+### Restart, checkpoint and the offline spool
+
+- Each source has one cursor in `state_dir/checkpoints.json`. For a log file
+  it is the byte offset plus the file id. For the Windows event log it is the
+  last `EventRecordID` read.
+- A half-written last line of a file is not read until it ends with a newline.
+  If the file is rotated (new file id) or becomes shorter than the offset,
+  reading starts at byte 0.
+- New events go to the local spool (`state_dir/spool.jsonl`) first, and the
+  cursor is saved after that. A batch leaves the spool only after the API
+  answers 201, so a crash or a restart does not lose events.
+- If the API is down or answers an error, the agent logs the reason, keeps
+  the events and tries again on the next poll. If the key is rejected (401),
+  it logs that and keeps the events until the config has a valid key.
+- The heartbeat sends the host name, agent version and spool count. The API
+  stores `last_seen_at`, `agent_hostname` and `agent_version` on the key row.
+- `windows_security` on a machine that is not Windows, without `wevtutil`,
+  or without administrator rights stops at startup with a clear message
+  (exit code 2). A missing log file is a warning; the agent reads it when the
+  file appears.
+- Log lines go to standard output with time, level and a short message.
+
+### Heartbeat with curl
+
+```bash
+curl -X POST http://localhost:8000/api/ingest/heartbeat \
+  -H "X-API-Key: $KEY" -H 'Content-Type: application/json' \
+  -d '{"hostname": "web-01", "agent_version": "0.1.0", "pending": 0}'
+```
+
+The answer has `key_name`, `organisation`, `events_received` and
+`last_seen_at`. An unknown or revoked key gets 401.
+
 ## Run the backend tests
 
 ```bash
@@ -905,12 +1050,15 @@ cd backend
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m pytest
+cd ../agent
+../backend/.venv/bin/python -m pytest tests
 ```
 
 The tests use SQLite, so they do not need Postgres or Docker. The schema for
 tests comes from the models directly (`create_all`); the Alembic migration is
-the source of truth for a real database. There are 91 tests: the 67 tests
-from Milestones 1 to 5 (adapted to sign in) plus 24 account tests. They cover:
+the source of truth for a real database. There are 100 backend tests: the 67
+tests from Milestones 1 to 5 (adapted to sign in), 24 account tests and 10
+agent ingest tests. The agent folder has 28 more tests. They cover:
 ingest and entity creation, network flow storage, baseline storage, all three
 main anomaly rules, reason/evidence content, repeat-run idempotency, API
 filters, detail responses and 404 handling. The approval tests cover the
@@ -935,7 +1083,15 @@ logout, refresh, idle and absolute session expiry, public routes, 401 on data
 routes, every role's permissions, invite create/accept/reuse/expiry,
 deactivation, plan change, organisation delete, ingest with a valid, missing,
 revoked or foreign API key, two-organisation tenant isolation, and the demo
-seed.
+seed. The agent ingest tests cover the key list without the secret, event
+and heartbeat counters, heartbeat 401 for unknown and revoked keys, key
+fields on heartbeat, and tenant isolation for heartbeat and ingest. The agent
+tests use real sample auth log lines, Windows event XML for 4624, 4625, 4648
+and 4688, JSON lines and CSV, a fake `wevtutil` runner and clear failure
+messages, batching, checkpoint save and restart without resend, partial
+lines, log rotation, the offline spool and retry, a revoked key, and the
+config checks. One backend test runs real log lines through the agent into
+`POST /api/ingest` and checks the stored rows and key counters.
 
 ## Run the Flutter client
 
@@ -985,6 +1141,14 @@ screens plus the Team screen:
     invite code to copy, and Activate / Deactivate buttons. A new user chooses
     **I have an invite code** on the welcome screen and sets a password.
 
+11. **Data sources** (account menu, admin and owner): every ingest key with
+    its prefix, active or revoked state, last seen time, events received and
+    the agent host and version. **Create key** asks for a name, then shows the
+    plain key once with the Linux and Windows commands and a copy button for
+    each. **Setup commands** shows the commands again (with a placeholder for
+    the key, because the secret is not stored). **Revoke** asks first, then
+    stops the key at once.
+
 Decisions and executions record the signed-in user's email as the actor. The
 client sends no analyst name header.
 
@@ -1013,6 +1177,19 @@ at build time.
 
 ## Limitations and next milestones
 
+- PostgreSQL and Docker were not available on the machine that built
+  Milestone 7. The new migration `0002` was checked on SQLite only.
+- The Windows event log reader (`wevtutil`) is tested with sample XML and a
+  fake command runner, not on a real Windows machine.
+- The agent reads log files as a local user. On Linux, reading
+  `/var/log/auth.log` usually needs `sudo` or membership of a log group.
+- The agent has no service installer yet (systemd unit, Windows service).
+  Start it from a terminal or with your own service wrapper.
+- The agent sends events and heartbeats only. It does not pull commands or
+  configuration from the server.
+- There is no per-event deduplication key on the server. A crash after the
+  API stored a batch and before the spool was rewritten can send that batch
+  again.
 - The executor is simulated. No real host, account or firewall is changed, so
   an execution record proves the flow, not a real containment.
 - An execution cannot be undone or re-run through the API; a failure stays in

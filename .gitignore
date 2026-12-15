@@ -31,3 +31,7 @@ flutter_client/ephemeral/
 .idea/
 .vscode/
 .DS_Store
+
+# Collector agent local config and state (hold a secret and event data)
+agent/agent.json
+agent/state/

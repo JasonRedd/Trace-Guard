@@ -17,10 +17,18 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .auth import get_ingest_org
+from .auth import get_ingest_key
 from .database import get_db
-from .models import ActivityUser, Asset, NetworkFlow, Organisation, SecurityEvent
-from .schemas import EventIn, IngestResult
+from .models import (
+    ActivityUser,
+    Asset,
+    IngestApiKey,
+    NetworkFlow,
+    Organisation,
+    SecurityEvent,
+    utcnow,
+)
+from .schemas import EventIn, HeartbeatIn, HeartbeatOut, IngestResult
 
 router = APIRouter(prefix="/api", tags=["ingest"])
 
@@ -124,7 +132,11 @@ def ingest_event(db: Session, event: EventIn, org_id: int) -> SecurityEvent:
         source=event.source,
         username=event.user,
         hostname=asset_ref.hostname if asset_ref else (asset.hostname if asset else None),
-        src_ip=network.src_ip if network else (asset_ref.ip if asset_ref else None),
+        src_ip=(
+            network.src_ip
+            if network
+            else (event.src_ip or (asset_ref.ip if asset_ref else None))
+        ),
         dst_ip=network.dst_ip if network else None,
         process_name=event.process.name if event.process else None,
         command_line=event.process.command_line if event.process else None,
@@ -173,7 +185,7 @@ def store_events(db: Session, events: Sequence[EventIn], org_id: int) -> list[in
 @router.post("/ingest", response_model=IngestResult, status_code=201)
 def ingest(
     payload: EventIn | list[EventIn],
-    org: Organisation = Depends(get_ingest_org),
+    key: IngestApiKey = Depends(get_ingest_key),
     db: Session = Depends(get_db),
 ) -> IngestResult:
     """Accept one event or a list of events for the organisation of the key.
@@ -182,9 +194,47 @@ def ingest(
 
         {"event_type": "login", ...}
         [{"event_type": "login", ...}, {"event_type": "network_flow", ...}]
+
+    Every stored event is stamped with the organisation that owns the key.
+    The key row records when it was last used and how many events it sent.
     """
     events = payload if isinstance(payload, list) else [payload]
     if not events:
         raise HTTPException(status_code=422, detail="Send at least one event.")
-    event_ids = store_events(db, events, org.id)
+    org_id = key.org_id
+    now = utcnow()
+    # Counters are written in the same transaction as the events (store_events
+    # commits), so a failed batch counts nothing.
+    key.last_used_at = now
+    key.last_seen_at = now
+    key.events_received = (key.events_received or 0) + len(events)
+    event_ids = store_events(db, events, org_id)
     return IngestResult(accepted=len(events), stored=len(event_ids), event_ids=event_ids)
+
+
+@router.post("/ingest/heartbeat", response_model=HeartbeatOut)
+def ingest_heartbeat(
+    payload: HeartbeatIn,
+    key: IngestApiKey = Depends(get_ingest_key),
+    db: Session = Depends(get_db),
+) -> HeartbeatOut:
+    """Record that a collector agent is alive and which host it runs on.
+
+    The agent sends this with the same ``X-API-Key`` header as ingest. An
+    unknown or revoked key gets 401, so the agent can log that clearly.
+    """
+    now = utcnow()
+    key.last_seen_at = now
+    key.last_used_at = now
+    key.agent_hostname = payload.hostname.strip()
+    key.agent_version = payload.agent_version.strip()
+    db.commit()
+    org = db.get(Organisation, key.org_id)
+    return HeartbeatOut(
+        key_name=key.name,
+        organisation=org.name if org else "",
+        hostname=key.agent_hostname,
+        agent_version=key.agent_version,
+        events_received=key.events_received or 0,
+        last_seen_at=key.last_seen_at,
+    )

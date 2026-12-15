@@ -1,0 +1,30 @@
+{
+  "api_base_url": "http://localhost:8000",
+  "api_key": "tg_paste_your_key_here",
+  "batch_size": 50,
+  "poll_interval_seconds": 30,
+  "heartbeat_interval_seconds": 300,
+  "state_dir": "state",
+  "sources": [
+    {
+      "name": "linux-auth",
+      "type": "linux_auth",
+      "path": "/var/log/auth.log"
+    },
+    {
+      "name": "windows-security",
+      "type": "windows_security",
+      "max_events": 200
+    },
+    {
+      "name": "app-json",
+      "type": "json_lines",
+      "path": "/var/log/traceguard-demo/events.jsonl"
+    },
+    {
+      "name": "app-csv",
+      "type": "csv",
+      "path": "/var/log/traceguard-demo/events.csv"
+    }
+  ]
+}
