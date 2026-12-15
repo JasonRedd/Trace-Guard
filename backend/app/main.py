@@ -1,21 +1,20 @@
-"""TRACEGUARD API entry point.
+"""TRACEGUARD API entry point."""
 
-Run with:  uvicorn app.main:app --reload
+import logging
+import uuid
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 
-The schema is managed by Alembic (``alembic upgrade head``). The server does
-not create tables and does not load demo data on startup. Public routes are
-only ``/`` and ``/api/health`` plus register, login and invite acceptance.
-Everything else needs a signed-in user, except the ingest route, which needs
-an ingest API key.
-"""
-
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from . import config
 from .api.anomalies import router as anomalies_router
 from .api.attack_paths import router as attack_paths_router
 from .api.auth import router as auth_router
+from .api.connectors import router as connectors_router
 from .api.executions import router as executions_router
 from .api.footprints import router as footprints_router
 from .api.ingest_keys import router as ingest_keys_router
@@ -24,40 +23,75 @@ from .api.proposals import router as proposals_router
 from .api.reports import router as reports_router
 from .api.users import router as users_router
 from .auth import AuthContext, require_role
-from .config import APP_NAME, APP_VERSION
+from .config import APP_NAME, APP_VERSION, CORS_ORIGINS, DOCS_ENABLED
 from .database import get_db
 from .engine import run_engine
 from .ingest import router as ingest_router
 from .schemas import EngineRunResult
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    config.validate_production()
+    yield
+
+
 app = FastAPI(
     title=APP_NAME,
     version=APP_VERSION,
-    description=(
-        "TRACEGUARD is a multi-tenant security operations app. Organisations "
-        "sign up, invite users with roles (owner, admin, analyst, viewer) and "
-        "send events with an ingest API key. Behaviour Intelligence scores "
-        "events against learned baselines, Footprint Intelligence flags new "
-        "relationships, Attack Path Intelligence links findings into ordered "
-        "chains, and an analyst approves containment actions. The executor "
-        "is simulated: no real host, account or firewall changes. Every "
-        "organisation sees only its own data."
-    ),
+    docs_url="/docs" if DOCS_ENABLED else None,
+    redoc_url="/redoc" if DOCS_ENABLED else None,
+    openapi_url="/openapi.json" if DOCS_ENABLED else None,
+    lifespan=lifespan,
 )
 
-# The Flutter web client runs on a different port, so allow cross-origin calls.
+_origins = CORS_ORIGINS if CORS_ORIGINS else ["*"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_origins,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Request-ID"],
+    allow_credentials=False,
 )
+
+REQUEST_ID = ContextVar("request_id", default="-")
+
+@app.middleware("http")
+async def request_id_middleware(request: Request, call_next):
+    rid = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+    token = REQUEST_ID.set(rid)
+    try:
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = rid
+        return response
+    finally:
+        REQUEST_ID.reset(token)
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s [%(name)s] request_id=%(request_id)s %(message)s",
+)
+
+
+class _RequestIdFilter(logging.Filter):
+    def filter(self, record):
+        try:
+            record.request_id = REQUEST_ID.get()
+        except LookupError:
+            record.request_id = "-"
+        return True
+
+
+for _handler in logging.getLogger().handlers:
+    _handler.addFilter(_RequestIdFilter())
+
+logger = logging.getLogger("traceguard")
 
 app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(orgs_router)
 app.include_router(ingest_keys_router)
 app.include_router(ingest_router)
+app.include_router(connectors_router)
 app.include_router(anomalies_router)
 app.include_router(proposals_router)
 app.include_router(footprints_router)
@@ -68,32 +102,24 @@ app.include_router(reports_router)
 
 @app.get("/", tags=["meta"])
 def root() -> dict:
-    """Small public landing response with links for a human reader."""
     return {
         "name": APP_NAME,
         "version": APP_VERSION,
         "docs": "/docs",
         "health": "/api/health",
-        "register": "POST /api/auth/register",
-        "login": "POST /api/auth/login",
-        "me": "/api/auth/me",
-        "users": "/api/users",
-        "ingest": "POST /api/ingest (X-API-Key header)",
-        "engine_run": "POST /api/engine/run",
-        "anomalies": "/api/anomalies",
-        "proposals": "/api/proposals?status=pending",
-        "audit_recent": "/api/audit/recent",
-        "footprints": "/api/footprints",
-        "attack_paths": "/api/attack-paths",
-        "executions": "/api/executions",
-        "incident_report": "/api/reports/incident",
-        "incident_markdown": "/api/reports/incident.md",
     }
 
 
 @app.get("/api/health", tags=["meta"])
-def health() -> dict:
-    return {"status": "ok", "version": APP_VERSION}
+def health(db: Session = Depends(get_db)) -> dict:
+    try:
+        db.execute(text("SELECT 1"))
+        db_status = "ok"
+    except Exception:
+        db_status = "error"
+        logger.exception("health check database failure")
+    status = "ok" if db_status == "ok" else "degraded"
+    return {"status": status, "version": APP_VERSION, "database": db_status}
 
 
 @app.post("/api/engine/run", response_model=EngineRunResult, tags=["engine"])
@@ -101,11 +127,5 @@ def engine_run(
     auth: AuthContext = Depends(require_role("analyst", "run the engine")),
     db: Session = Depends(get_db),
 ) -> EngineRunResult:
-    """Rebuild baselines, edges and attack paths, then rescan all events.
-
-    Behaviour Intelligence, Footprint Intelligence and Attack Path
-    Intelligence all run here, only for the caller's organisation. It is safe
-    to call again; repeat runs update the same rows.
-    """
     result = run_engine(db, auth.org.id)
     return EngineRunResult(**result)
