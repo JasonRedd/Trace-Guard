@@ -15,6 +15,7 @@ __pycache__/
 .env
 .env.*
 !.env.example
+!.env.production.example
 
 # Flutter / Dart
 flutter_client/.dart_tool/
@@ -27,11 +28,14 @@ flutter_client/ephemeral/
 .flutter-plugins
 *.iml
 
+# Collector agent local config and state (hold a secret and event data)
+agent/agent.json
+agent/state/
+
 # Editors / OS
 .idea/
 .vscode/
 .DS_Store
 
-# Collector agent local config and state (hold a secret and event data)
-agent/agent.json
-agent/state/
+# Preview screenshots
+preview/
