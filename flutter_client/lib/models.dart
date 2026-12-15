@@ -83,7 +83,6 @@ class ProposedAction {
   final String? note;
   final DateTime createdAt;
 
-  /// Null until the action has run. Then running, succeeded or failed.
   final String? executionStatus;
   final String? executionMessage;
   final bool? executionDryRun;
@@ -114,7 +113,6 @@ class ProposedAction {
     );
   }
 
-  /// Short execution label for the queue: not run, dry run, done, failed.
   String get executionLabel {
     final state = executionStatus;
     if (state == null) return 'Not run';
@@ -124,7 +122,6 @@ class ProposedAction {
     return 'Done';
   }
 
-  /// Human-readable label for the action type.
   String get title => switch (actionType) {
         'disable_user' => 'Disable user',
         'force_password_reset' => 'Force password reset',
@@ -245,7 +242,6 @@ class FootprintEdge {
     );
   }
 
-  /// Human-readable label for the edge kind.
   String get kindLabel => switch (edgeKind) {
         'login_to_host' => 'Login pair',
         'host_to_destination' => 'Destination',
@@ -481,6 +477,9 @@ class ActionExecution {
     required this.error,
     required this.startedAt,
     required this.finishedAt,
+    this.connectorId,
+    this.connectorName,
+    this.connectorType,
   });
 
   final int id;
@@ -496,6 +495,9 @@ class ActionExecution {
   final String? error;
   final DateTime? startedAt;
   final DateTime? finishedAt;
+  final int? connectorId;
+  final String? connectorName;
+  final String? connectorType;
 
   factory ActionExecution.fromJson(Map<String, dynamic> json) {
     return ActionExecution(
@@ -512,6 +514,9 @@ class ActionExecution {
       error: json['error'] as String?,
       startedAt: DateTime.tryParse((json['started_at'] ?? '') as String)?.toLocal(),
       finishedAt: DateTime.tryParse((json['finished_at'] ?? '') as String)?.toLocal(),
+      connectorId: (json['connector_id'] as num?)?.toInt(),
+      connectorName: json['connector_name'] as String?,
+      connectorType: json['connector_type'] as String?,
     );
   }
 }
@@ -937,4 +942,144 @@ class CreatedUserInvite {
         invitePath: json['invite_path'] as String? ?? '',
         inviteExpiresAt: DateTime.parse(json['invite_expires_at'] as String),
       );
+}
+
+
+/// One per-organisation real-action connector from `GET /api/connectors`.
+class Connector {
+  const Connector({
+    required this.id,
+    required this.name,
+    required this.type,
+    required this.config,
+    required this.enabled,
+    required this.dryRun,
+    required this.allowAnalysts,
+    required this.createdBy,
+    required this.createdAt,
+    required this.updatedAt,
+    this.lastTestedAt,
+    this.lastTestSuccess,
+    this.lastTestMessage,
+  });
+
+  final int id;
+  final String name;
+  final String type;
+  final Map<String, dynamic> config;
+  final bool enabled;
+  final bool dryRun;
+  final bool allowAnalysts;
+  final String createdBy;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+  final DateTime? lastTestedAt;
+  final bool? lastTestSuccess;
+  final String? lastTestMessage;
+
+  bool get isWebhook => type == 'webhook';
+  bool get isCommand => type == 'command';
+
+  factory Connector.fromJson(Map<String, dynamic> json) => Connector(
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        name: (json['name'] ?? '') as String,
+        type: (json['type'] ?? '') as String,
+        config: json['config'] is Map<String, dynamic>
+            ? json['config'] as Map<String, dynamic>
+            : <String, dynamic>{},
+        enabled: (json['enabled'] as bool?) ?? false,
+        dryRun: (json['dry_run'] as bool?) ?? true,
+        allowAnalysts: (json['allow_analysts'] as bool?) ?? false,
+        createdBy: (json['created_by'] ?? '') as String,
+        createdAt: DateTime.tryParse((json['created_at'] ?? '') as String)?.toLocal() ??
+            DateTime.now(),
+        updatedAt: DateTime.tryParse((json['updated_at'] ?? '') as String)?.toLocal() ??
+            DateTime.now(),
+        lastTestedAt:
+            DateTime.tryParse((json['last_tested_at'] ?? '') as String)?.toLocal(),
+        lastTestSuccess: json['last_test_success'] as bool?,
+        lastTestMessage: json['last_test_message'] as String?,
+      );
+}
+
+/// A connector an analyst may pick for a proposal. No config, no secret.
+class AvailableConnector {
+  const AvailableConnector({
+    required this.id,
+    required this.name,
+    required this.type,
+    required this.dryRun,
+    required this.allowAnalysts,
+  });
+
+  final int id;
+  final String name;
+  final String type;
+  final bool dryRun;
+  final bool allowAnalysts;
+
+  factory AvailableConnector.fromJson(Map<String, dynamic> json) =>
+      AvailableConnector(
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        name: (json['name'] ?? '') as String,
+        type: (json['type'] ?? '') as String,
+        dryRun: (json['dry_run'] as bool?) ?? true,
+        allowAnalysts: (json['allow_analysts'] as bool?) ?? false,
+      );
+}
+
+/// The result of one connector test.
+class ConnectorTestResult {
+  const ConnectorTestResult({
+    required this.connectorId,
+    required this.name,
+    required this.type,
+    required this.dryRun,
+    required this.status,
+    required this.success,
+    required this.message,
+    required this.testedAt,
+    this.done = const [],
+    this.request,
+    this.response,
+    this.error,
+    this.durationMs = 0,
+  });
+
+  final int connectorId;
+  final String name;
+  final String type;
+  final bool dryRun;
+  final String status;
+  final bool success;
+  final String message;
+  final DateTime testedAt;
+  final List<String> done;
+  final Map<String, dynamic>? request;
+  final Map<String, dynamic>? response;
+  final String? error;
+  final int durationMs;
+
+  factory ConnectorTestResult.fromJson(Map<String, dynamic> json) {
+    Map<String, dynamic>? map(dynamic value) =>
+        value is Map<String, dynamic> ? value : null;
+    return ConnectorTestResult(
+      connectorId: (json['connector_id'] as num?)?.toInt() ?? 0,
+      name: (json['name'] ?? '') as String,
+      type: (json['type'] ?? '') as String,
+      dryRun: (json['dry_run'] as bool?) ?? true,
+      status: (json['status'] ?? '') as String,
+      success: (json['success'] as bool?) ?? false,
+      message: (json['message'] ?? '') as String,
+      testedAt: DateTime.tryParse((json['tested_at'] ?? '') as String)?.toLocal() ??
+          DateTime.now(),
+      done: (json['done'] is List)
+          ? (json['done'] as List).map((e) => '$e').toList()
+          : const [],
+      request: map(json['request']),
+      response: map(json['response']),
+      error: json['error'] as String?,
+      durationMs: (json['duration_ms'] as num?)?.toInt() ?? 0,
+    );
+  }
 }
