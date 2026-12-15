@@ -1,0 +1,10 @@
+# Never commit signing material.
+key.properties
+*.jks
+*.keystore
+*.p12
+
+# Build output.
+build/
+.gradle/
+local.properties
