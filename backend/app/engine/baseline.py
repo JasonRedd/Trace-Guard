@@ -54,7 +54,9 @@ def _build(accumulators: dict[tuple[str, str, str], MetricAccumulator], *, metri
     accumulators.setdefault(key, MetricAccumulator()).values.append(value)
 
 
-def _finalize(accumulators: dict[tuple[str, str, str], MetricAccumulator]) -> list[BehaviourBaseline]:
+def _finalize(
+    accumulators: dict[tuple[str, str, str], MetricAccumulator], org_id: int
+) -> list[BehaviourBaseline]:
     rows: list[BehaviourBaseline] = []
     for (entity_type, entity_key, metric), acc in sorted(accumulators.items()):
         values = acc.values
@@ -70,6 +72,7 @@ def _finalize(accumulators: dict[tuple[str, str, str], MetricAccumulator]) -> li
                 details["histogram"][h] = details["histogram"].get(h, 0) + 1
         rows.append(
             BehaviourBaseline(
+                org_id=org_id,
                 entity_type=entity_type,
                 entity_key=entity_key,
                 metric=metric,
@@ -85,10 +88,10 @@ def _finalize(accumulators: dict[tuple[str, str, str], MetricAccumulator]) -> li
     return rows
 
 
-def compute_baselines(db: Session) -> BaselineResult:
-    """Rebuild all baselines from stored events and network flows."""
-    events = db.scalars(select(SecurityEvent)).all()
-    flows = db.scalars(select(NetworkFlow)).all()
+def compute_baselines(db: Session, org_id: int) -> BaselineResult:
+    """Rebuild the baselines of one organisation from its events and flows."""
+    events = db.scalars(select(SecurityEvent).where(SecurityEvent.org_id == org_id)).all()
+    flows = db.scalars(select(NetworkFlow).where(NetworkFlow.org_id == org_id)).all()
 
     accumulators: dict[tuple[str, str, str], MetricAccumulator] = {}
 
@@ -120,8 +123,8 @@ def compute_baselines(db: Session) -> BaselineResult:
         _build(accumulators, metric="flow_bytes", entity_type="network_flow",
                entity_key=f"{flow.src_ip}->{flow.dst_ip}", value=float(flow.total_bytes))
 
-    rows = _finalize(accumulators)
-    db.execute(delete(BehaviourBaseline))
+    rows = _finalize(accumulators, org_id)
+    db.execute(delete(BehaviourBaseline).where(BehaviourBaseline.org_id == org_id))
     db.add_all(rows)
     db.flush()
     return BaselineResult(rows=rows, by_key={(r.entity_type, r.entity_key, r.metric): r for r in rows})

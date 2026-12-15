@@ -1,9 +1,13 @@
 """TRACEGUARD API entry point.
 
 Run with:  uvicorn app.main:app --reload
-"""
 
-from contextlib import asynccontextmanager
+The schema is managed by Alembic (``alembic upgrade head``). The server does
+not create tables and does not load demo data on startup. Public routes are
+only ``/`` and ``/api/health`` plus register, login and invite acceptance.
+Everything else needs a signed-in user, except the ingest route, which needs
+an ingest API key.
+"""
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,43 +15,34 @@ from sqlalchemy.orm import Session
 
 from .api.anomalies import router as anomalies_router
 from .api.attack_paths import router as attack_paths_router
+from .api.auth import router as auth_router
 from .api.executions import router as executions_router
 from .api.footprints import router as footprints_router
+from .api.ingest_keys import router as ingest_keys_router
+from .api.orgs import router as orgs_router
 from .api.proposals import router as proposals_router
 from .api.reports import router as reports_router
+from .api.users import router as users_router
+from .auth import AuthContext, require_role
 from .config import APP_NAME, APP_VERSION
-from .database import Base, engine, get_db
+from .database import get_db
 from .engine import run_engine
 from .ingest import router as ingest_router
 from .schemas import EngineRunResult
-
-
-@asynccontextmanager
-async def lifespan(_app: FastAPI):
-    """Create tables at startup for this local-first milestone.
-
-    A production system would use migrations (for example Alembic). The
-    project keeps ``create_all`` so ``docker compose up`` works with one step.
-    """
-    Base.metadata.create_all(bind=engine)
-    yield
-
 
 app = FastAPI(
     title=APP_NAME,
     version=APP_VERSION,
     description=(
-        "Milestone 1: ingest, storage, Behaviour Intelligence scoring and "
-        "anomaly review. Milestone 2: human-in-the-loop approval queue. "
-        "Milestone 3: Footprint Intelligence learns the normal relationships "
-        "of each entity and flags new edges. Milestone 4: Attack Path "
-        "Intelligence links findings on the same host into an ordered chain "
-        "with MITRE ATT&CK techniques. Milestone 5: an approved action runs "
-        "through a simulated executor, every run is written to an immutable "
-        "audit log, and one incident report sums up the whole case. The "
-        "executor is simulated: no real host, account or firewall changes."
+        "TRACEGUARD is a multi-tenant security operations app. Organisations "
+        "sign up, invite users with roles (owner, admin, analyst, viewer) and "
+        "send events with an ingest API key. Behaviour Intelligence scores "
+        "events against learned baselines, Footprint Intelligence flags new "
+        "relationships, Attack Path Intelligence links findings into ordered "
+        "chains, and an analyst approves containment actions. The executor "
+        "is simulated: no real host, account or firewall changes. Every "
+        "organisation sees only its own data."
     ),
-    lifespan=lifespan,
 )
 
 # The Flutter web client runs on a different port, so allow cross-origin calls.
@@ -58,6 +53,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(auth_router)
+app.include_router(users_router)
+app.include_router(orgs_router)
+app.include_router(ingest_keys_router)
 app.include_router(ingest_router)
 app.include_router(anomalies_router)
 app.include_router(proposals_router)
@@ -69,11 +68,18 @@ app.include_router(reports_router)
 
 @app.get("/", tags=["meta"])
 def root() -> dict:
-    """Small landing response with links for a human reader."""
+    """Small public landing response with links for a human reader."""
     return {
         "name": APP_NAME,
         "version": APP_VERSION,
         "docs": "/docs",
+        "health": "/api/health",
+        "register": "POST /api/auth/register",
+        "login": "POST /api/auth/login",
+        "me": "/api/auth/me",
+        "users": "/api/users",
+        "ingest": "POST /api/ingest (X-API-Key header)",
+        "engine_run": "POST /api/engine/run",
         "anomalies": "/api/anomalies",
         "proposals": "/api/proposals?status=pending",
         "audit_recent": "/api/audit/recent",
@@ -82,8 +88,6 @@ def root() -> dict:
         "executions": "/api/executions",
         "incident_report": "/api/reports/incident",
         "incident_markdown": "/api/reports/incident.md",
-        "ingest": "POST /api/ingest",
-        "engine_run": "POST /api/engine/run",
     }
 
 
@@ -93,12 +97,15 @@ def health() -> dict:
 
 
 @app.post("/api/engine/run", response_model=EngineRunResult, tags=["engine"])
-def engine_run(db: Session = Depends(get_db)) -> EngineRunResult:
+def engine_run(
+    auth: AuthContext = Depends(require_role("analyst", "run the engine")),
+    db: Session = Depends(get_db),
+) -> EngineRunResult:
     """Rebuild baselines, edges and attack paths, then rescan all events.
 
     Behaviour Intelligence, Footprint Intelligence and Attack Path
-    Intelligence all run here. This endpoint is also called by the seed
-    script. It is safe to call again; repeat runs update the same rows.
+    Intelligence all run here, only for the caller's organisation. It is safe
+    to call again; repeat runs update the same rows.
     """
-    result = run_engine(db)
+    result = run_engine(db, auth.org.id)
     return EngineRunResult(**result)

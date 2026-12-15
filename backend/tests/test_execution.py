@@ -27,6 +27,8 @@ from app.models import (
     ProposedAction,
 )
 
+ACTOR = "owner@test.traceguard.local"  # the signed-in owner in conftest.py
+
 
 class BoomExecutor(ActionExecutor):
     """Executor that always fails, to test the safe failure path."""
@@ -54,7 +56,6 @@ def _approve(client, proposal_id: int, **body) -> None:
     response = client.post(
         f"/api/proposals/{proposal_id}/approve",
         json=body or None,
-        headers={"X-Analyst": "jaisun"},
     )
     assert response.status_code == 200
 
@@ -105,8 +106,8 @@ def test_execution_runs_once_and_returns_the_stored_result(client, seeded_db, db
     assert body["status"] == "succeeded"
     assert body["success"] is True
     assert body["dry_run"] is True
-    assert body["approved_by"] == "jaisun"
-    assert body["executed_by"] == "analyst"
+    assert body["approved_by"] == ACTOR
+    assert body["executed_by"] == ACTOR
     assert body["message"]
     assert body["details"]["changed_real_system"] is False
 
@@ -232,7 +233,7 @@ def test_execution_audit_rows_have_the_required_fields(client, seeded_db, db):
         assert row["proposal_id"] == proposal_id
         assert row["action_type"] == action_type
         assert row["target"] == target
-        assert row["approved_by"] == "jaisun"
+        assert row["approved_by"] == ACTOR
         assert row["dry_run"] is True
         assert row["created_at"]
     assert rows[-1]["message"] == body["execution"]["message"]
@@ -293,17 +294,16 @@ def test_approve_and_execute_flag_works_when_asked(client, seeded_db, db):
     body = client.post(
         f"/api/proposals/{proposal_id}/approve",
         json={"execute": True, "note": "Approved and run."},
-        headers={"X-Analyst": "murari"},
     )
     assert body.status_code == 200
     assert body.json()["status"] == "executed"
     assert body.json()["execution_status"] == "succeeded"
-    assert body.json()["decided_by"] == "murari"
+    assert body.json()["decided_by"] == ACTOR
 
     db.expire_all()
     row = db.scalar(select(ActionExecution).where(ActionExecution.proposal_id == proposal_id))
     assert row is not None
-    assert row.executed_by == "murari"
+    assert row.executed_by == ACTOR
     assert row.dry_run is True
 
 

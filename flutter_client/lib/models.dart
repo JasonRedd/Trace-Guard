@@ -754,3 +754,126 @@ class IncidentReport {
     );
   }
 }
+
+// ---------------------------------------------------------------------------
+// Accounts, sessions and team (Milestone 6)
+// ---------------------------------------------------------------------------
+class AuthUser {
+  const AuthUser({
+    required this.id,
+    required this.email,
+    required this.fullName,
+    required this.role,
+    required this.isActive,
+    this.lastLoginAt,
+  });
+
+  final int id;
+  final String email;
+  final String fullName;
+  final String role;
+  final bool isActive;
+  final DateTime? lastLoginAt;
+
+  factory AuthUser.fromJson(Map<String, dynamic> json) => AuthUser(
+        id: (json['id'] as num).toInt(),
+        email: json['email'] as String? ?? '',
+        fullName: json['full_name'] as String? ?? '',
+        role: json['role'] as String? ?? 'viewer',
+        isActive: json['is_active'] as bool? ?? false,
+        lastLoginAt: json['last_login_at'] == null
+            ? null
+            : DateTime.parse(json['last_login_at'] as String),
+      );
+}
+
+class Organisation {
+  const Organisation({
+    required this.id,
+    required this.name,
+    required this.slug,
+    required this.plan,
+    required this.isActive,
+  });
+
+  final int id;
+  final String name;
+  final String slug;
+  final String plan;
+  final bool isActive;
+
+  factory Organisation.fromJson(Map<String, dynamic> json) => Organisation(
+        id: (json['id'] as num).toInt(),
+        name: json['name'] as String? ?? '',
+        slug: json['slug'] as String? ?? '',
+        plan: json['plan'] as String? ?? 'free',
+        isActive: json['is_active'] as bool? ?? true,
+      );
+}
+
+/// One new session: the token is shown once and kept in secure storage.
+class AuthSession {
+  const AuthSession({
+    required this.token,
+    required this.user,
+    required this.organisation,
+  });
+
+  final String token;
+  final AuthUser user;
+  final Organisation organisation;
+
+  factory AuthSession.fromJson(Map<String, dynamic> json) => AuthSession(
+        token: json['token'] as String,
+        user: AuthUser.fromJson(json['user'] as Map<String, dynamic>),
+        organisation:
+            Organisation.fromJson(json['organisation'] as Map<String, dynamic>),
+      );
+}
+
+/// The signed-in user, their organisation and what their role allows.
+class MeInfo {
+  const MeInfo({
+    required this.user,
+    required this.organisation,
+    required this.permissions,
+  });
+
+  final AuthUser user;
+  final Organisation organisation;
+  final List<String> permissions;
+
+  bool can(String permission) => permissions.contains(permission);
+
+  factory MeInfo.fromJson(Map<String, dynamic> json) => MeInfo(
+        user: AuthUser.fromJson(json['user'] as Map<String, dynamic>),
+        organisation:
+            Organisation.fromJson(json['organisation'] as Map<String, dynamic>),
+        permissions: (json['permissions'] as List<dynamic>? ?? [])
+            .whereType<String>()
+            .toList(),
+      );
+}
+
+/// A newly invited user plus the one-time set-password code to share.
+class CreatedUserInvite {
+  const CreatedUserInvite({
+    required this.user,
+    required this.inviteToken,
+    required this.invitePath,
+    required this.inviteExpiresAt,
+  });
+
+  final AuthUser user;
+  final String inviteToken;
+  final String invitePath;
+  final DateTime inviteExpiresAt;
+
+  factory CreatedUserInvite.fromJson(Map<String, dynamic> json) =>
+      CreatedUserInvite(
+        user: AuthUser.fromJson(json['user'] as Map<String, dynamic>),
+        inviteToken: json['invite_token'] as String,
+        invitePath: json['invite_path'] as String? ?? '',
+        inviteExpiresAt: DateTime.parse(json['invite_expires_at'] as String),
+      );
+}

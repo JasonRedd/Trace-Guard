@@ -174,20 +174,28 @@ def resolve_dry_run(dry_run: bool | None) -> bool:
     return bool(dry_run)
 
 
-def _audit_rows(db: Session, proposal_id: int) -> list[ExecutionAudit]:
+def _audit_rows(db: Session, proposal_id: int, org_id: int) -> list[ExecutionAudit]:
     return list(
         db.scalars(
             select(ExecutionAudit)
-            .where(ExecutionAudit.proposal_id == proposal_id)
+            .where(
+                ExecutionAudit.org_id == org_id,
+                ExecutionAudit.proposal_id == proposal_id,
+            )
             .order_by(ExecutionAudit.created_at, ExecutionAudit.id)
         )
     )
 
 
-def execution_for(db: Session, proposal_id: int) -> ActionExecution | None:
-    """The stored execution of one proposal, if it has run."""
+def execution_for(
+    db: Session, proposal_id: int, org_id: int
+) -> ActionExecution | None:
+    """The stored execution of one proposal of one org, if it has run."""
     return db.scalar(
-        select(ActionExecution).where(ActionExecution.proposal_id == proposal_id)
+        select(ActionExecution).where(
+            ActionExecution.org_id == org_id,
+            ActionExecution.proposal_id == proposal_id,
+        )
     )
 
 
@@ -195,6 +203,7 @@ def execute_proposal(
     db: Session,
     proposal_id: int,
     actor: str,
+    org_id: int,
     dry_run: bool | None = None,
     executor: ActionExecutor | None = None,
 ) -> tuple[ActionExecution, bool]:
@@ -208,11 +217,16 @@ def execute_proposal(
       409 - the proposal is not approved yet (or was rejected)
       500 - the executor failed; the failed row is stored first
     """
-    proposal = db.get(ProposedAction, proposal_id)
+    # Another organisation's proposal is reported as missing (404).
+    proposal = db.scalar(
+        select(ProposedAction).where(
+            ProposedAction.id == proposal_id, ProposedAction.org_id == org_id
+        )
+    )
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
 
-    stored = execution_for(db, proposal_id)
+    stored = execution_for(db, proposal_id, org_id)
     if stored is not None:
         return stored, True
 
@@ -229,6 +243,7 @@ def execute_proposal(
     mode = resolve_dry_run(dry_run)
     started = utcnow()
     row = ActionExecution(
+        org_id=org_id,
         proposal_id=proposal_id,
         action_type=proposal.action_type,
         target=proposal.target,
@@ -249,13 +264,14 @@ def execute_proposal(
             db.add(row)
             db.flush()
     except IntegrityError:
-        existing = execution_for(db, proposal_id)
+        existing = execution_for(db, proposal_id, org_id)
         if existing is None:
             raise
         return existing, True
 
     db.add(
         ExecutionAudit(
+            org_id=org_id,
             execution_id=row.id,
             proposal_id=proposal_id,
             action_type=row.action_type,
@@ -291,6 +307,7 @@ def execute_proposal(
 
     db.add(
         ExecutionAudit(
+            org_id=org_id,
             execution_id=row.id,
             proposal_id=proposal_id,
             action_type=row.action_type,
@@ -316,6 +333,7 @@ def execute_proposal(
         proposal.status = "executed"
         db.add(
             ProposalAudit(
+                org_id=org_id,
                 proposal_id=proposal_id,
                 from_status="approved",
                 to_status="executed",
@@ -341,6 +359,6 @@ def execute_proposal(
     return row, False
 
 
-def execution_audit(db: Session, proposal_id: int) -> list[ExecutionAudit]:
+def execution_audit(db: Session, proposal_id: int, org_id: int) -> list[ExecutionAudit]:
     """The immutable audit rows of one proposal's execution."""
-    return _audit_rows(db, proposal_id)
+    return _audit_rows(db, proposal_id, org_id)

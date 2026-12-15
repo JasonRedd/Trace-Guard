@@ -2,6 +2,10 @@
 ///
 /// Base URL defaults to http://localhost:8000. Override it at build time:
 ///   flutter run -d chrome --dart-define=API_BASE_URL=http://127.0.0.1:8000
+///
+/// Every data request sends the session token as `Authorization: Bearer`.
+/// A 401 means the session ended: `onUnauthorized` is called so the app can
+/// return to the welcome screen.
 library;
 
 import 'dart:convert';
@@ -19,7 +23,8 @@ class ApiException implements Exception {
 }
 
 class ApiClient {
-  ApiClient({String? baseUrl}) : baseUrl = baseUrl ?? _defaultBaseUrl();
+  ApiClient({String? baseUrl, this.token, this.onUnauthorized})
+      : baseUrl = baseUrl ?? _defaultBaseUrl();
 
   /// Use the build-time override, then the page origin when the client is
   /// served from a host (for example a preview), else the local API.
@@ -34,6 +39,143 @@ class ApiClient {
   }
 
   final String baseUrl;
+
+  /// The current session token, or null before sign-in.
+  String? token;
+
+  /// Called when the API answers 401 (session expired or revoked).
+  void Function()? onUnauthorized;
+
+  Map<String, String> _headers({bool authenticated = true, bool json = true}) {
+    final headers = <String, String>{};
+    if (json) headers['Content-Type'] = 'application/json';
+    if (authenticated && token != null && token!.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $token';
+    }
+    return headers;
+  }
+
+  // -------------------------------------------------------------------------
+  // Accounts
+  // -------------------------------------------------------------------------
+
+  /// Create a new organisation and its owner, then sign in.
+  Future<AuthSession> register({
+    required String orgName,
+    required String fullName,
+    required String email,
+    required String password,
+  }) async {
+    final body = await _send(
+      'POST',
+      Uri.parse('$baseUrl/api/auth/register'),
+      authenticated: false,
+      body: {
+        'org_name': orgName,
+        'full_name': fullName,
+        'email': email,
+        'password': password,
+      },
+      expected: 201,
+    );
+    return AuthSession.fromJson(body as Map<String, dynamic>);
+  }
+
+  /// Sign in with email and password.
+  Future<AuthSession> login({
+    required String email,
+    required String password,
+  }) async {
+    final body = await _send(
+      'POST',
+      Uri.parse('$baseUrl/api/auth/login'),
+      authenticated: false,
+      body: {'email': email, 'password': password},
+    );
+    return AuthSession.fromJson(body as Map<String, dynamic>);
+  }
+
+  /// Set a password from a one-time invite code, then sign in.
+  Future<AuthSession> acceptInvite({
+    required String inviteToken,
+    required String password,
+  }) async {
+    final body = await _send(
+      'POST',
+      Uri.parse('$baseUrl/api/auth/accept-invite'),
+      authenticated: false,
+      body: {'token': inviteToken, 'password': password},
+    );
+    return AuthSession.fromJson(body as Map<String, dynamic>);
+  }
+
+  /// Revoke the current session on the server.
+  Future<void> logout() async {
+    await _send('POST', Uri.parse('$baseUrl/api/auth/logout'), body: const {});
+  }
+
+  /// The signed-in user, organisation and permissions.
+  Future<MeInfo> me() async {
+    final response = await _get(Uri.parse('$baseUrl/api/auth/me'));
+    if (response is! Map<String, dynamic>) {
+      throw ApiException('Unexpected response from the account.');
+    }
+    return MeInfo.fromJson(response);
+  }
+
+  // -------------------------------------------------------------------------
+  // Team (admin and owner)
+  // -------------------------------------------------------------------------
+
+  /// List the users of the organisation.
+  Future<List<AuthUser>> fetchUsers() async {
+    final response = await _get(Uri.parse('$baseUrl/api/users'));
+    if (response is! List) {
+      throw ApiException('Unexpected response from the team list.');
+    }
+    return response
+        .whereType<Map<String, dynamic>>()
+        .map(AuthUser.fromJson)
+        .toList();
+  }
+
+  /// Create a user and get a one-time set-password code to share.
+  Future<CreatedUserInvite> createUser({
+    required String email,
+    required String fullName,
+    required String role,
+  }) async {
+    final body = await _send(
+      'POST',
+      Uri.parse('$baseUrl/api/users'),
+      body: {'email': email, 'full_name': fullName, 'role': role},
+      expected: 201,
+    );
+    return CreatedUserInvite.fromJson(body as Map<String, dynamic>);
+  }
+
+  /// Change a user's role, name or active flag.
+  Future<AuthUser> updateUser(
+    int userId, {
+    String? role,
+    bool? isActive,
+    String? fullName,
+  }) async {
+    final payload = <String, dynamic>{};
+    if (role != null) payload['role'] = role;
+    if (isActive != null) payload['is_active'] = isActive;
+    if (fullName != null) payload['full_name'] = fullName;
+    final body = await _send(
+      'PATCH',
+      Uri.parse('$baseUrl/api/users/$userId'),
+      body: payload,
+    );
+    return AuthUser.fromJson(body as Map<String, dynamic>);
+  }
+
+  // -------------------------------------------------------------------------
+  // Security data
+  // -------------------------------------------------------------------------
 
   /// Load anomalies, highest score first.
   Future<List<Anomaly>> fetchAnomalies({String? severity}) async {
@@ -134,27 +276,30 @@ class ApiClient {
 
   /// Approve one pending proposal. A 409 means it was already decided.
   Future<ProposedAction> approveProposal(int id, {String? note}) async {
-    final body = await _post(
+    final body = await _send(
+      'POST',
       Uri.parse('$baseUrl/api/proposals/$id/approve'),
-      {'note': note},
+      body: {'note': note},
     );
     return ProposedAction.fromJson(body as Map<String, dynamic>);
   }
 
   /// Reject one pending proposal. The backend requires a note.
   Future<ProposedAction> rejectProposal(int id, {required String note}) async {
-    final body = await _post(
+    final body = await _send(
+      'POST',
       Uri.parse('$baseUrl/api/proposals/$id/reject'),
-      {'note': note},
+      body: {'note': note},
     );
     return ProposedAction.fromJson(body as Map<String, dynamic>);
   }
 
   /// Run one approved proposal. A 409 means it is not approved yet.
   Future<ActionExecution> executeProposal(int id) async {
-    final body = await _post(
+    final body = await _send(
+      'POST',
       Uri.parse('$baseUrl/api/proposals/$id/execute'),
-      const {},
+      body: const {},
     );
     return ActionExecution.fromJson(body as Map<String, dynamic>);
   }
@@ -177,58 +322,78 @@ class ApiClient {
     return IncidentReport.fromJson(response);
   }
 
-  /// The analyst label sent with every decision request.
-  static const String analyst = 'analyst';
-
-  /// Ask the backend to rescan all stored events.
+  /// Ask the backend to rescan all stored events of this organisation.
   Future<int> runEngine() async {
-    final response = await http
-        .post(Uri.parse('$baseUrl/api/engine/run'))
-        .timeout(const Duration(seconds: 30));
-    final body = _decode(response);
-    if (response.statusCode != 200 || body is! Map<String, dynamic>) {
-      throw ApiException('Engine run failed (HTTP ${response.statusCode}).');
+    final body = await _send(
+      'POST',
+      Uri.parse('$baseUrl/api/engine/run'),
+      body: const {},
+    );
+    if (body is! Map<String, dynamic>) {
+      throw ApiException('Engine run failed.');
     }
     return (body['anomalies_found'] as num?)?.toInt() ?? 0;
   }
 
-  Future<dynamic> _post(Uri uri, Map<String, dynamic> body) async {
-    final response = await http
-        .post(
-          uri,
-          headers: const {
-            'Content-Type': 'application/json',
-            'X-Analyst': analyst,
-          },
-          body: jsonEncode(body),
-        )
-        .timeout(const Duration(seconds: 30));
-    final decoded = _decode(response);
-    if (response.statusCode != 200) {
-      final detail = decoded is Map<String, dynamic> ? decoded['detail'] : null;
-      throw ApiException(
-        detail is String
-            ? detail
-            : 'Request failed (HTTP ${response.statusCode}).',
-      );
-    }
+  // -------------------------------------------------------------------------
+  // Transport
+  // -------------------------------------------------------------------------
+
+  Future<dynamic> _get(Uri uri) async {
+    final response =
+        await http.get(uri, headers: _headers()).timeout(const Duration(seconds: 30));
+    return _handle(response);
+  }
+
+  Future<dynamic> _send(
+    String method,
+    Uri uri, {
+    Map<String, dynamic>? body,
+    bool authenticated = true,
+    int expected = 200,
+  }) async {
+    final request = http.Request(method, uri)
+      ..headers.addAll(_headers(authenticated: authenticated));
+    if (body != null) request.body = jsonEncode(body);
+    final streamed =
+        await request.send().timeout(const Duration(seconds: 30));
+    final response = await http.Response.fromStream(streamed);
+    final decoded = _handle(response, expected: expected);
     return decoded;
   }
 
-  Future<dynamic> _get(Uri uri) async {
-    final response = await http.get(uri).timeout(const Duration(seconds: 30));
-    final body = _decode(response);
-    if (response.statusCode != 200) {
-      throw ApiException('Request failed (HTTP ${response.statusCode}).');
+  dynamic _handle(http.Response response, {int expected = 200}) {
+    final decoded = _decode(response);
+    if (response.statusCode == expected) return decoded;
+    if (response.statusCode == 401 && token != null && token!.isNotEmpty) {
+      onUnauthorized?.call();
     }
-    return body;
+    throw ApiException(_detailMessage(decoded, response.statusCode));
+  }
+
+  String _detailMessage(dynamic decoded, int status) {
+    if (decoded is Map<String, dynamic>) {
+      final detail = decoded['detail'];
+      if (detail is String && detail.isNotEmpty) return detail;
+      if (detail is List) {
+        final parts = detail.map((item) {
+          if (item is Map && item['msg'] != null) {
+            return item['msg'].toString();
+          }
+          return item.toString();
+        }).toList();
+        if (parts.isNotEmpty) return parts.join(' ');
+      }
+    }
+    return 'Request failed (HTTP $status).';
   }
 
   dynamic _decode(http.Response response) {
+    if (response.body.isEmpty) return null;
     try {
       return jsonDecode(response.body);
     } on FormatException {
-      throw ApiException('The API did not return JSON.');
+      return null;
     }
   }
 }

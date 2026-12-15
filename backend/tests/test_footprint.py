@@ -84,7 +84,7 @@ def _stored_flows(db) -> list[NetworkFlow]:
 # ---------------------------------------------------------------------------
 # Edge building
 # ---------------------------------------------------------------------------
-def test_edges_cover_all_three_kinds_and_are_stored(db):
+def test_edges_cover_all_three_kinds_and_are_stored(db, org_ctx):
     store_events(
         db,
         [
@@ -92,8 +92,9 @@ def test_edges_cover_all_three_kinds_and_are_stored(db):
             _process(START, "alice", "ws-01", "chrome.exe"),
             _flow(START, "alice", "ws-01", "10.0.0.10", 443, 1000, 2000),
         ],
+        org_ctx["org"].id,
     )
-    run_engine(db)
+    run_engine(db, org_ctx["org"].id)
 
     rows = list(db.scalars(select(FootprintEdge)))
     kinds = {row.edge_kind for row in rows}
@@ -115,7 +116,7 @@ def test_edges_cover_all_three_kinds_and_are_stored(db):
 # ---------------------------------------------------------------------------
 # Known / new split
 # ---------------------------------------------------------------------------
-def test_known_and_new_split_uses_the_learning_window(db):
+def test_known_and_new_split_uses_the_learning_window(db, org_ctx):
     events = [_login(START + timedelta(days=day), "alice", "ws-01") for day in range(3)]
     events += [
         _flow(START + timedelta(days=day), "alice", "ws-01", "10.0.0.10", 443, 1000)
@@ -126,7 +127,7 @@ def test_known_and_new_split_uses_the_learning_window(db):
     events.append(_flow(START + timedelta(days=8), "alice", "ws-01", "10.0.0.10", 443, 1000))
     events.append(_flow(START + timedelta(days=8), "alice", "ws-01", "203.0.113.77", 8443, 620, 3))
 
-    store_events(db, events)
+    store_events(db, events, org_ctx["org"].id)
     edges = collect_edges(_stored_events(db), _stored_flows(db), cutoff=CUTOFF)
 
     known_pair = edges[("alice", "login_to_host", "ws-01")]
@@ -148,7 +149,7 @@ def test_known_and_new_split_uses_the_learning_window(db):
 
     # An edge seen once in learning and never again is not a finding.
     events.append(_process(START + timedelta(days=1), "alice", "ws-01", "cmd.exe"))
-    store_events(db, [events[-1]])
+    store_events(db, [events[-1]], org_ctx["org"].id)
     edges = collect_edges(_stored_events(db), _stored_flows(db), cutoff=CUTOFF)
     lone = edges[("ws-01", "host_to_process", "cmd.exe")]
     assert lone.learned_count == 1
@@ -156,7 +157,7 @@ def test_known_and_new_split_uses_the_learning_window(db):
     assert all(candidate.entity_key != "cmd.exe" for candidate in detect_new_edges(edges))
 
 
-def test_login_pair_risk_rises_with_another_finding(db):
+def test_login_pair_risk_rises_with_another_finding(db, org_ctx):
     store_events(
         db,
         [
@@ -171,6 +172,7 @@ def test_login_pair_risk_rises_with_another_finding(db):
             ),
             _login(START + timedelta(days=8), "alice", "ws-09"),
         ],
+        org_ctx["org"].id,
     )
     edges = collect_edges(_stored_events(db), _stored_flows(db), cutoff=CUTOFF)
     findings = {finding.anomaly_type: finding for finding in detect_new_edges(edges)}
@@ -182,12 +184,13 @@ def test_login_pair_risk_rises_with_another_finding(db):
 # ---------------------------------------------------------------------------
 # One finding per edge
 # ---------------------------------------------------------------------------
-def test_finding_is_raised_once_per_edge_not_per_event(db):
+def test_finding_is_raised_once_per_edge_not_per_event(db, org_ctx):
     # Enough learning-window history that the five flows below fall in the
     # detection window when the engine computes its own cutoff.
     store_events(
         db,
         [_login(START + timedelta(hours=hour), "alice", "ws-01") for hour in range(20)],
+        org_ctx["org"].id,
     )
     store_events(
         db,
@@ -203,6 +206,7 @@ def test_finding_is_raised_once_per_edge_not_per_event(db):
             )
             for hour in range(5)
         ],
+        org_ctx["org"].id,
     )
     events = _stored_events(db)
     edges = collect_edges(events, _stored_flows(db), cutoff=CUTOFF)
@@ -217,8 +221,8 @@ def test_finding_is_raised_once_per_edge_not_per_event(db):
     assert findings[0].evidence["total_bytes"] == 5 * 20 * 1024 * 1024 + 25
 
     # A repeat engine run keeps one anomaly and one proposal, not five.
-    run_engine(db)
-    run_engine(db)
+    run_engine(db, org_ctx["org"].id)
+    run_engine(db, org_ctx["org"].id)
     assert db.scalar(
         select(func.count()).select_from(Anomaly).where(Anomaly.anomaly_type == "new_destination")
     ) == 1
@@ -299,7 +303,7 @@ def test_repeat_run_keeps_footprint_decisions(client, seeded_db, db):
 
     refreshed = db.get(ProposedAction, proposal.id)
     assert refreshed.status == "approved"
-    assert refreshed.decided_by == "analyst"
+    assert refreshed.decided_by == "owner@test.traceguard.local"
 
 
 # ---------------------------------------------------------------------------

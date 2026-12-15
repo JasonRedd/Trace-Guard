@@ -31,5 +31,40 @@ EXECUTION_DRY_RUN = os.getenv("EXECUTION_DRY_RUN", "true").strip().lower() not i
     "off",
 }
 
+
+def _int_env(name: str, default: int) -> int:
+    """Read a positive integer setting; fall back to the default on bad input."""
+    try:
+        value = int(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+# --- Sessions ---------------------------------------------------------------
+# An idle session ends after SESSION_IDLE_HOURS without a request. A session
+# also ends after SESSION_MAX_HOURS, however active it is.
+SESSION_IDLE_HOURS = _int_env("SESSION_IDLE_HOURS", 12)
+SESSION_MAX_HOURS = _int_env("SESSION_MAX_HOURS", 168)  # 7 days
+
+# --- Login lockout ----------------------------------------------------------
+# After LOGIN_MAX_FAILURES failed sign-ins within LOGIN_ATTEMPT_WINDOW_MINUTES,
+# the email (and the IP) is locked for LOGIN_LOCKOUT_MINUTES.
+LOGIN_MAX_FAILURES = _int_env("LOGIN_MAX_FAILURES", 5)
+LOGIN_ATTEMPT_WINDOW_MINUTES = _int_env("LOGIN_ATTEMPT_WINDOW_MINUTES", 15)
+LOGIN_LOCKOUT_MINUTES = _int_env("LOGIN_LOCKOUT_MINUTES", 15)
+
+# --- Invites ----------------------------------------------------------------
+# How long a one-time set-password link stays valid.
+INVITE_EXPIRE_HOURS = _int_env("INVITE_EXPIRE_HOURS", 72)
+
+# --- Demo seed --------------------------------------------------------------
+# The demo owner email created by ``python -m app.seed``. The password is
+# generated and printed once, unless DEMO_OWNER_PASSWORD is set.
+DEMO_OWNER_EMAIL = os.getenv("DEMO_OWNER_EMAIL", "owner@demo.traceguard.local")
+DEMO_OWNER_PASSWORD = os.getenv("DEMO_OWNER_PASSWORD", "")
+DEMO_ORG_NAME = os.getenv("DEMO_ORG_NAME", "TRACEGUARD Demo")
+DEMO_ORG_SLUG = os.getenv("DEMO_ORG_SLUG", "demo")
+
 APP_NAME = "TRACEGUARD API"
 APP_VERSION = "0.1.0"

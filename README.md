@@ -4,21 +4,24 @@ TRACEGUARD is a cybersecurity intelligence and threat-investigation platform.
 It collects normalized security events, learns what is normal for each entity,
 and flags activity that deviates from that normal.
 
-**Milestone 5 of 5: action execution, the execution audit trail and the
-incident report.**
+**Milestone 6: real accounts, organisations and tenant isolation.**
 Milestone 1 detects and explains. Milestone 2 adds proposed containment
 actions, analyst decisions and an immutable audit trail. Milestone 3 learns
 the normal relationships of each entity and flags relationships it has never
 seen before. Milestone 4 links the findings into ordered attack paths and maps
 each step to a MITRE ATT&CK technique. Milestone 5 runs an approved action
 through a simulated executor, writes every run to an immutable audit log, and
-builds one incident report. The executor is simulated: it changes no real
-host, account or firewall.
+builds one incident report. Milestone 6 turns the demo into a real product:
+an organisation signs up, invites users with roles, signs in with a hashed
+password and a revocable session, sends events with an ingest API key, and
+sees only its own data. The schema is managed by Alembic migrations on
+PostgreSQL. The executor is simulated: it changes no real host, account or
+firewall.
 
 Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
 **V. Murari** (UID 111724016044).
 
-## What the project includes (Milestones 1 to 5)
+## What the project includes (Milestones 1 to 6)
 
 - Event ingest API that accepts one event or a list of normalized JSON events.
 - PostgreSQL storage for assets, users, network flows, security events,
@@ -44,27 +47,39 @@ Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
 - Flutter client with an anomaly list, an anomaly detail screen, an approval
   queue with execution state, a proposal audit trail view, a footprint
   screen, an attack path timeline and a report screen.
-- Demo seed data so the app is never empty.
+- Accounts: organisations, users, roles (owner, admin, analyst, viewer),
+  hashed passwords, revocable sessions, one-time invite codes, ingest API
+  keys and a login lockout.
+- Tenant isolation: every data route and every table row belongs to one
+  organisation. Another organisation's object returns 404.
+- Alembic migrations for PostgreSQL (SQLite is kept for the test suite only).
+- Demo seed that creates one demo organisation, one demo owner (password
+  printed once) and the same rich demo data inside that organisation.
 
 ## Folder layout
 
 ```
 .
 ├── docker-compose.yml        Postgres + API (one command)
+├── .env.example              every setting with example values, no real secrets
 ├── backend/
 │   ├── Dockerfile
 │   ├── requirements.txt
 │   ├── pytest.ini
+│   ├── alembic.ini           Alembic settings (the URL comes from DATABASE_URL)
+│   ├── migrations/           schema migrations (0001 initial schema, ...)
 │   ├── app/
-│   │   ├── main.py           FastAPI app, health and engine-run endpoint
+│   │   ├── main.py           FastAPI app, health and engine-run endpoint (no startup data)
 │   │   ├── config.py         settings from environment variables
 │   │   ├── database.py       SQLAlchemy engine and session
-│   │   ├── models.py         assets, users, flows, events, baselines, anomalies, paths, executions
+│   │   ├── models.py         organisations, users, sessions, keys, and all security data
 │   │   ├── schemas.py        normalized event contract and API responses
-│   │   ├── ingest.py         POST /api/ingest and entity upsert
+│   │   ├── security.py       bcrypt hashing, token hashing, password rules
+│   │   ├── auth.py           session check, role rules, lockout, ingest key check
+│   │   ├── ingest.py         POST /api/ingest (X-API-Key) and entity upsert
 │   │   ├── execution.py      executor interface, simulated executor, run-once guard
 │   │   ├── reports.py        incident report JSON and its Markdown version
-│   │   ├── seed.py           demo data generator (python -m app.seed)
+│   │   ├── seed.py           demo org, demo owner and demo data (python -m app.seed)
 │   │   ├── engine/
 │   │   │   ├── baseline.py   learns median/MAD per entity and metric
 │   │   │   ├── scoring.py    robust z-score, severity, helpers
@@ -75,23 +90,33 @@ Final-year project by **M. Jaisun Reddy** (UID 111724016032) and
 │   │   │   ├── candidates.py shared anomaly candidate used by both engines
 │   │   │   └── proposals.py  rule-based containment proposal generator
 │   │   └── api/
+│   │       ├── auth.py       register, login, logout, me, refresh, accept-invite
+│   │       ├── users.py      list, invite, change and deactivate users
+│   │       ├── orgs.py       read, rename, change plan, delete the organisation
+│   │       ├── ingest_keys.py create, list and revoke ingest API keys
 │   │       ├── anomalies.py  GET /api/anomalies and detail endpoint
 │   │       ├── footprints.py footprint summary and detail endpoints
 │   │       ├── attack_paths.py attack path list and detail endpoints
 │   │       ├── executions.py execution, execution state and recent executions
 │   │       ├── reports.py    incident report, JSON and Markdown
 │   │       └── proposals.py  approval queue, decisions and audit trail
-│   └── tests/                67 pytest tests (ingest, engine, API, approvals, footprint, paths, execution, report)
+│   └── tests/                91 pytest tests (ingest, engine, API, approvals, footprint, paths, execution, report, auth, roles, isolation)
 └── flutter_client/
     ├── pubspec.yaml
     ├── web/index.html
     └── lib/
         ├── main.dart
-        ├── api_client.dart   HTTP client for the API
+        ├── api_client.dart   HTTP client for the API (Bearer token on every call)
+        ├── session_store.dart secure token storage (flutter_secure_storage)
         ├── models.dart
         ├── ui.dart
         └── screens/
-            ├── home_shell.dart            anomaly, approval, footprint and path tabs
+            ├── welcome_screen.dart        welcome: sign in, register, invite code
+            ├── login_screen.dart
+            ├── register_screen.dart       create an organisation and its owner
+            ├── accept_invite_screen.dart  set a password from an invite code
+            ├── team_screen.dart           list, invite and deactivate users
+            ├── home_shell.dart            account bar, five tabs, Team and Sign out
             ├── anomaly_list_screen.dart
             ├── anomaly_detail_screen.dart
             ├── approval_queue_screen.dart
@@ -123,19 +148,38 @@ This starts:
   (database `traceguard`, user `traceguard`, password `traceguard`);
 - `api`: FastAPI on `http://localhost:8000`.
 
-On the first start the API container seeds demo data and runs the engine.
-Later starts skip seeding because events already exist.
+The API container runs `alembic upgrade head` and then starts uvicorn. The
+server never creates tables and never loads data on startup.
 
-Check the API:
+Create the demo organisation and its owner (one time, or with `--reset` to
+start again). The command prints the demo owner's email and a generated
+password **once**:
+
+```bash
+docker compose exec api python -m app.seed
+```
+
+Check the API (public routes):
 
 ```bash
 curl http://localhost:8000/api/health
-curl http://localhost:8000/api/anomalies
+```
+
+A data route now needs a session token. Sign in and read the queue:
+
+```bash
+TOKEN=$(curl -s -X POST http://localhost:8000/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email": "owner@demo.traceguard.local", "password": "<printed password>"}' \
+  | python3 -c 'import sys, json; print(json.load(sys.stdin)["token"])')
+
+curl http://localhost:8000/api/auth/me -H "Authorization: Bearer $TOKEN"
+curl http://localhost:8000/api/anomalies -H "Authorization: Bearer $TOKEN"
 ```
 
 Interactive API docs: <http://localhost:8000/docs>
 
-Load demo data again at any time (deletes existing rows):
+Load demo data again at any time (deletes every organisation's rows):
 
 ```bash
 docker compose exec api python -m app.seed --reset
@@ -152,43 +196,62 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
-**Option A - local PostgreSQL.** Create the database and user once:
+**Option A - local PostgreSQL (the real database).** Create the database and
+user once, then create the schema with one command and add the demo data:
 
 ```bash
 psql -U postgres -c "CREATE USER traceguard WITH PASSWORD 'traceguard';"
 psql -U postgres -c "CREATE DATABASE traceguard OWNER traceguard;"
+.venv/bin/alembic upgrade head          # one command: schema up to date
+.venv/bin/python -m app.seed            # demo org + owner (password printed once)
 .venv/bin/uvicorn app.main:app --reload
 ```
 
-**Option B - SQLite fallback.** No database server is needed:
+**Option B - SQLite quick start.** No database server is needed. Use the same
+`DATABASE_URL` for Alembic, the seed and uvicorn:
 
 ```bash
-DATABASE_URL=sqlite:///./traceguard.db .venv/bin/uvicorn app.main:app --reload
+export DATABASE_URL=sqlite:///./traceguard.db
+.venv/bin/alembic upgrade head
+.venv/bin/python -m app.seed
+.venv/bin/uvicorn app.main:app --reload
 ```
 
-Create the tables and load demo data for a manual start (use the same
-`DATABASE_URL` for both commands):
+To change the schema later, edit the models and add a migration:
 
 ```bash
-# SQLite example
-DATABASE_URL=sqlite:///./traceguard.db .venv/bin/python -m app.seed --reset
-
-# PostgreSQL example (DATABASE_URL is optional because it is the default)
-.venv/bin/python -m app.seed --reset
+.venv/bin/alembic revision --autogenerate -m "describe the change"
+.venv/bin/alembic upgrade head
 ```
 
-The API starts on <http://localhost:8000>. This is how the Milestone 1 smoke
-test was run in an environment without Docker: uvicorn with SQLite, then real
-HTTP calls with curl.
+The API starts on <http://localhost:8000>. Copy `.env.example` to `.env` to
+see every setting. `docker compose up --build` also works on a fresh checkout
+and runs the migration for you.
 
 ## Demo data and demo login
 
-There is **no login yet** (no API authentication), so there are no
-credentials. The client opens the anomaly list directly. Decide on a proposal
-with the approval queue; the API takes the analyst name from the `X-Analyst`
-header. The Flutter client sends `analyst` as its label.
+`python -m app.seed` creates one demo organisation and one demo owner:
 
-The seed creates three demo users and their workstations:
+| Item | Value |
+|------|-------|
+| Organisation | `TRACEGUARD Demo` (slug `demo`, plan `free`) |
+| Owner email | `owner@demo.traceguard.local` (change with `DEMO_OWNER_EMAIL`) |
+| Owner role | `owner` |
+| Owner password | generated, printed **once** when the owner is created |
+
+Copy the printed password when you run the seed. It is stored only as a bcrypt
+hash, so it cannot be shown again. Set `DEMO_OWNER_PASSWORD` before the seed
+if you want to choose it (it must still follow the password rules). If the
+owner already exists, the seed keeps the existing password and prints
+"unchanged". The seed never runs when the server starts.
+
+In the Flutter client, open the app, choose **Sign in**, and enter the email
+and password. To make more accounts, use **Team → Add user** as an owner or
+admin: you get a one-time invite code to share. The new user chooses
+**I have an invite code** on the welcome screen and sets a password.
+
+The demo organisation also contains three activity users (these are event-log
+identities, not sign-in accounts) and their workstations:
 
 | User  | Department  | Normal work start | Workstation |
 |-------|-------------|-------------------|-------------|
@@ -203,12 +266,126 @@ a 620 MB upload by bob to a destination he never used before. The seed runs
 the engine, so the anomalies, footprint findings, attack paths and their
 pending proposals exist after the first start.
 
+## Accounts, organisations and roles
+
+Every row of security data belongs to exactly one organisation. A request
+carries a session token (`Authorization: Bearer <token>`), which identifies
+the user and their organisation. The server filters every query by that
+organisation. A request for another organisation's object gets **404**, not
+403, so ids do not leak.
+
+### Sign-up and sign-in
+
+1. `POST /api/auth/register` creates an organisation and its first owner in
+   one step and returns a session token. The new user is the `owner`.
+2. `POST /api/auth/login` takes `email` and `password` and returns a new
+   session token. The email is not case sensitive. If one email exists in
+   more than one organisation, add the `org` field (the organisation slug).
+3. `POST /api/auth/logout` revokes the current session at once.
+4. `GET /api/auth/me` returns the user, the organisation, the role and the
+   list of permissions.
+5. `POST /api/auth/refresh` replaces the current token with a new one and
+   revokes the old one.
+
+### Passwords and sessions
+
+- Passwords are hashed with **bcrypt** (cost 12, random salt). Plain passwords
+  are never stored, returned or logged.
+- Password rules: at least **10 characters**, at most 72 bytes, not one
+  repeated character, and not on the common-password deny list (for example
+  `password123`, `qwertyuiop`, `letmein123`, `Password123` with a digit or
+  symbol added). The API answers 400 with the reason.
+- Session tokens are random (32 bytes, URL-safe). The database stores only
+  the SHA-256 hash of a token. A copy of the database does not give a working
+  sign-in.
+- A session ends after **12 hours idle** (`SESSION_IDLE_HOURS`) or **7 days**
+  in total (`SESSION_MAX_HOURS`), whichever comes first. Activity slides the
+  idle end forward, up to the fixed session end.
+- The token is returned in the JSON body and sent as a Bearer header. The
+  Flutter client keeps it in `flutter_secure_storage` (Android keystore on a
+  device, encrypted storage on the web). No cookies are used, so there is no
+  cross-site request risk.
+- **Lockout:** 5 failed sign-ins for one email or from one IP inside 15
+  minutes (`LOGIN_MAX_FAILURES`, `LOGIN_ATTEMPT_WINDOW_MINUTES`) lock that
+  email and that IP for 15 minutes (`LOGIN_LOCKOUT_MINUTES`). The response is
+  **429** with a clear message and a `Retry-After` header. A successful
+  sign-in clears earlier failures.
+
+### Roles
+
+The role is stored on the user and enforced on the server for every route.
+A role that is too low gets **403** with a message that names the action and
+the roles that may do it.
+
+| Action | viewer | analyst | admin | owner |
+|--------|:------:|:------:|:-----:|:-----:|
+| Read anomalies, proposals, footprints, paths, executions, report | yes | yes | yes | yes |
+| Approve, reject, bulk approve, run an action, run the engine | no | yes | yes | yes |
+| List users, invite a user, change a role or active flag, deactivate a user | no | no | yes | yes |
+| List, create and revoke ingest API keys | no | no | yes | yes |
+| Rename the organisation, change the plan, delete the organisation | no | no | no | yes |
+
+Extra rules: only an owner can change an owner account or give the owner
+role. Nobody can deactivate or demote themselves. An organisation always
+keeps at least one active owner. Deactivating a user revokes all of that
+user's sessions at once.
+
+### Invites (no email service)
+
+1. An admin or owner calls `POST /api/users` with `email`, `full_name` and
+   `role`. The user is created **inactive** with no password.
+2. The response contains `invite_token` and `invite_path`
+   (`/accept-invite?token=...`). The token is shown once and stored only as a
+   hash. It expires after `INVITE_EXPIRE_HOURS` (72 hours by default).
+3. The admin shares the code. The new user calls
+   `POST /api/auth/accept-invite` with `token` and `password` (in the Flutter
+   client: **I have an invite code** on the welcome screen). The user becomes
+   active, the code stops working, and a session is returned.
+
+### Ingest with an API key
+
+`POST /api/ingest` is **not** a session route. A collector sends an ingest
+key in the `X-API-Key` header. Admins and owners create keys with
+`POST /api/ingest-keys` (the full key is shown once, as `tg_...`; only its
+hash and a short prefix are stored) and revoke them with
+`DELETE /api/ingest-keys/{id}`. Every event, asset, activity user and flow
+created by the call is stamped with the key's organisation.
+
+### Tenant isolation
+
+The test suite registers two organisations and proves that organisation B
+cannot list, open, approve, reject, execute, report on, manage or ingest into
+organisation A's data: list endpoints show only own rows, object ids from the
+other organisation return **404**, and the incident report counts only own
+rows.
+
 ## API endpoints
+
+Public routes are only `GET /`, `GET /api/health`, `POST /api/auth/register`,
+`POST /api/auth/login` and `POST /api/auth/accept-invite`. `POST /api/ingest`
+needs an ingest API key. Every other route needs a session token and only
+touches the caller's organisation.
 
 | Method | Path                              | Purpose                                    |
 |--------|-----------------------------------|--------------------------------------------|
-| POST   | `/api/ingest`                     | Store one event or a list of events        |
-| POST   | `/api/engine/run`                 | Rebuild baselines, rescan events and sync proposals |
+| POST   | `/api/auth/register`              | Create an organisation and its owner (public) |
+| POST   | `/api/auth/login`                 | Email + password -> session token (public) |
+| POST   | `/api/auth/logout`                | Revoke the current session                 |
+| GET    | `/api/auth/me`                    | Current user, organisation, permissions    |
+| POST   | `/api/auth/refresh`               | Replace the current token                  |
+| POST   | `/api/auth/accept-invite`         | Set a password from an invite code (public) |
+| GET    | `/api/users`                      | List users of the organisation (admin)     |
+| POST   | `/api/users`                      | Create a user and return a one-time invite (admin) |
+| PATCH  | `/api/users/{id}`                 | Change role, name or active flag (admin)   |
+| POST   | `/api/users/{id}/deactivate`      | Deactivate a user and revoke sessions (admin) |
+| GET    | `/api/ingest-keys`                | List ingest keys (admin)                   |
+| POST   | `/api/ingest-keys`                | Create an ingest key; key shown once (admin) |
+| DELETE | `/api/ingest-keys/{id}`           | Revoke an ingest key (admin)               |
+| GET    | `/api/org`                        | The caller's organisation                  |
+| PATCH  | `/api/org`                        | Rename or change plan (owner)              |
+| DELETE | `/api/org`                        | Delete the organisation and all its data (owner) |
+| POST   | `/api/ingest`                     | Store one event or a list (X-API-Key)      |
+| POST   | `/api/engine/run`                 | Rebuild baselines, rescan events and sync proposals (analyst) |
 | GET    | `/api/anomalies`                  | List anomalies (filters, highest score first) |
 | GET    | `/api/anomalies/{id}`             | One anomaly with evidence and source event |
 | GET    | `/api/footprints`                 | Entities with known and new edge counts    |
@@ -232,10 +409,28 @@ pending proposals exist after the first start.
 List filters: `severity`, `entity_type`, `anomaly_type`, `status`, `limit`,
 `offset`. Severity values: `low`, `medium`, `high`, `critical`.
 
-### Ingest one event
+### Get a session token
 
 ```bash
+TOKEN=$(curl -s -X POST http://localhost:8000/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email": "owner@demo.traceguard.local", "password": "<printed password>"}' \
+  | python3 -c 'import sys, json; print(json.load(sys.stdin)["token"])')
+AUTH="Authorization: Bearer $TOKEN"
+```
+
+### Ingest one event
+
+Ingest uses an ingest API key, not a session:
+
+```bash
+KEY=$(curl -s -X POST http://localhost:8000/api/ingest-keys \
+  -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"name": "manual-test"}' \
+  | python3 -c 'import sys, json; print(json.load(sys.stdin)["api_key"])')
+
 curl -X POST http://localhost:8000/api/ingest \
+  -H "X-API-Key: $KEY" \
   -H 'Content-Type: application/json' \
   -d '{
     "event_type": "login",
@@ -247,22 +442,22 @@ curl -X POST http://localhost:8000/api/ingest \
 ```
 
 A list of events works with the same endpoint: put an array in the body.
-After ingest, run the engine to score the new events:
+After ingest, run the engine to score the new events (analyst role or higher):
 
 ```bash
-curl -X POST http://localhost:8000/api/engine/run
+curl -X POST http://localhost:8000/api/engine/run -H "$AUTH"
 ```
 
 ### List anomalies
 
 ```bash
-curl 'http://localhost:8000/api/anomalies?severity=high&limit=10'
+curl 'http://localhost:8000/api/anomalies?severity=high&limit=10' -H "$AUTH"
 ```
 
 ### Anomaly detail
 
 ```bash
-curl http://localhost:8000/api/anomalies/1
+curl http://localhost:8000/api/anomalies/1 -H "$AUTH"
 ```
 
 The detail response contains the anomaly, its `evidence` object (observed
@@ -271,10 +466,9 @@ value, baseline, z-score, sample count, related event ids) and the source
 
 ## The approval flow
 
-**There is no authentication yet.** The analyst identity is a plain request
-header, `X-Analyst`. It defaults to `analyst` if the header is missing. The
-header is only a label: any client can send any value. Real authentication
-comes in a later milestone. Do not treat the header as a security control.
+Decisions need the `analyst` role or higher and a valid session. The actor
+recorded on a decision and on every audit row is the email address of the
+signed-in user. A viewer gets 403.
 
 The flow is:
 
@@ -313,26 +507,27 @@ rescan removes an anomaly, its proposals and audit rows are removed with it.
 ### Approve a proposal with curl
 
 ```bash
-# 1. See the pending queue
-curl 'http://localhost:8000/api/proposals?status=pending'
+# 0. Sign in once (see "Get a session token" above)
+AUTH="Authorization: Bearer $TOKEN"
 
-# 2. Approve proposal 1 as analyst "jaisun"
+# 1. See the pending queue
+curl 'http://localhost:8000/api/proposals?status=pending' -H "$AUTH"
+
+# 2. Approve proposal 1
 curl -X POST http://localhost:8000/api/proposals/1/approve \
-  -H 'Content-Type: application/json' \
-  -H 'X-Analyst: jaisun' \
+  -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"note": "Confirmed with the user."}'
 
 # 3. Check the audit trail
-curl http://localhost:8000/api/proposals/1/audit
-curl 'http://localhost:8000/api/audit/recent?limit=20'
+curl http://localhost:8000/api/proposals/1/audit -H "$AUTH"
+curl 'http://localhost:8000/api/audit/recent?limit=20' -H "$AUTH"
 ```
 
 Reject needs a note:
 
 ```bash
 curl -X POST http://localhost:8000/api/proposals/2/reject \
-  -H 'Content-Type: application/json' \
-  -H 'X-Analyst: murari' \
+  -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"note": "Known test account. No action needed."}'
 ```
 
@@ -340,8 +535,7 @@ Bulk approve:
 
 ```bash
 curl -X POST http://localhost:8000/api/proposals/bulk-approve \
-  -H 'Content-Type: application/json' \
-  -H 'X-Analyst: jaisun' \
+  -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"proposal_ids": [1, 2, 3], "note": "Approved as a batch."}'
 ```
 
@@ -458,26 +652,31 @@ the same order; only `generated_at` changes.
 document: headings, tables and bullet lists, no external service and no PDF
 library.
 
-### One curl flow: approve, execute, read the result, read the report
+### One curl flow: sign in, approve, execute, read the result, read the report
 
 ```bash
+# 0. Sign in and keep the token (use the password the seed printed once)
+TOKEN=$(curl -s -X POST http://localhost:8000/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email": "owner@demo.traceguard.local", "password": "<printed password>"}' \
+  | python3 -c 'import sys, json; print(json.load(sys.stdin)["token"])')
+AUTH="Authorization: Bearer $TOKEN"
+
 # 1. Approve proposal 1 (this does not run it)
 curl -X POST http://localhost:8000/api/proposals/1/approve \
-  -H 'Content-Type: application/json' \
-  -H 'X-Analyst: jaisun' \
+  -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"note": "Confirmed with the user."}'
 
 # 2. Run the approved action (dry run by default)
-curl -X POST http://localhost:8000/api/proposals/1/execute \
-  -H 'X-Analyst: jaisun'
+curl -X POST http://localhost:8000/api/proposals/1/execute -H "$AUTH"
 
 # 3. Read the stored result and its audit rows
-curl http://localhost:8000/api/proposals/1/execution
-curl 'http://localhost:8000/api/executions?limit=10'
+curl http://localhost:8000/api/proposals/1/execution -H "$AUTH"
+curl 'http://localhost:8000/api/executions?limit=10' -H "$AUTH"
 
 # 4. Read the incident report, JSON or Markdown
-curl http://localhost:8000/api/reports/incident
-curl http://localhost:8000/api/reports/incident.md
+curl http://localhost:8000/api/reports/incident -H "$AUTH"
+curl http://localhost:8000/api/reports/incident.md -H "$AUTH"
 ```
 
 A second call to step 2 returns the same stored result with
@@ -708,7 +907,10 @@ python3 -m venv .venv
 .venv/bin/python -m pytest
 ```
 
-The tests use SQLite, so they do not need Postgres or Docker. They cover:
+The tests use SQLite, so they do not need Postgres or Docker. The schema for
+tests comes from the models directly (`create_all`); the Alembic migration is
+the source of truth for a real database. There are 91 tests: the 67 tests
+from Milestones 1 to 5 (adapted to sign in) plus 24 account tests. They cover:
 ingest and entity creation, network flow storage, baseline storage, all three
 main anomaly rules, reason/evidence content, repeat-run idempotency, API
 filters, detail responses and 404 handling. The approval tests cover the
@@ -726,7 +928,14 @@ proposal, the stored result on a second call, 409 before approval, the failed
 run and its safe state, the audit rows, the execute and execution endpoints,
 the recent executions order, and the approve-and-execute flag. The report
 tests cover the counts against the database, the anomaly breakdown, the
-attack path steps, the audit order and the Markdown output.
+attack path steps, the audit order and the Markdown output. The account tests
+cover register, login, wrong password, the common-password and length rules,
+hashing in the database, the per-email and per-IP lockout and its expiry,
+logout, refresh, idle and absolute session expiry, public routes, 401 on data
+routes, every role's permissions, invite create/accept/reuse/expiry,
+deactivation, plan change, organisation delete, ingest with a valid, missing,
+revoked or foreign API key, two-organisation tenant isolation, and the demo
+seed.
 
 ## Run the Flutter client
 
@@ -738,7 +947,15 @@ flutter run -d chrome --dart-define=API_BASE_URL=http://localhost:8000
 ```
 
 The base URL defaults to `http://localhost:8000`, so the `--dart-define` flag
-is optional for local work. The client has five tabs and nine screens:
+is optional for local work. The app opens on a welcome screen with **Sign in**,
+**Create an organisation** and **I have an invite code**. The session token is
+kept in secure storage, so a reload keeps you signed in until the session
+ends or you sign out. A slim account bar shows the organisation and the
+signed-in user; its menu has **Team** (admins and owners only) and **Sign
+out**. A 401 from the API returns to the welcome screen with a message.
+
+Below the welcome and sign-in pages, the app has five tabs and nine data
+screens plus the Team screen:
 
 1. **Anomaly list** (tab): severity filter chips, pull-to-refresh, a "rescore"
    button, score and reason for each anomaly.
@@ -763,28 +980,60 @@ is optional for local work. The client has five tabs and nine screens:
    each attack path with its steps, the executions and the audit trail in
    time order. The Markdown version is at `/api/reports/incident.md`.
 
-There is no login screen. The client sends the label `analyst` in the
-`X-Analyst` header on decisions.
+10. **Team** (account menu, admin and owner): every user with role and
+    active state, **Add user** (email, name, role) that shows the one-time
+    invite code to copy, and Activate / Deactivate buttons. A new user chooses
+    **I have an invite code** on the welcome screen and sets a password.
+
+Decisions and executions record the signed-in user's email as the actor. The
+client sends no analyst name header.
 
 ## Configuration
 
-| Variable                 | Default                                                        |
-|--------------------------|----------------------------------------------------------------|
-| `DATABASE_URL`           | `postgresql+psycopg://traceguard:traceguard@localhost:5432/traceguard` |
-| `TRACEGUARD_WINDOW_HOURS`| `24` (display window setting)                                  |
-| `EXECUTION_DRY_RUN`      | `true` (execution is simulated either way)                     |
+`.env.example` lists every setting with an example value and no real secrets.
+The API reads environment variables; the Flutter client reads `API_BASE_URL`
+at build time.
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `DATABASE_URL` | `postgresql+psycopg://traceguard:traceguard@localhost:5432/traceguard` | Database for the API, Alembic and the seed |
+| `TRACEGUARD_WINDOW_HOURS` | `24` | Display window setting |
+| `EXECUTION_DRY_RUN` | `true` | Dry-run mode for approved actions (simulated either way) |
+| `SESSION_IDLE_HOURS` | `12` | Session ends after this many hours without a request |
+| `SESSION_MAX_HOURS` | `168` | Fixed maximum session age (7 days) |
+| `LOGIN_MAX_FAILURES` | `5` | Failed sign-ins that trigger a lockout |
+| `LOGIN_ATTEMPT_WINDOW_MINUTES` | `15` | Window for counting failures |
+| `LOGIN_LOCKOUT_MINUTES` | `15` | Lockout length |
+| `INVITE_EXPIRE_HOURS` | `72` | Lifetime of a one-time invite code |
+| `DEMO_OWNER_EMAIL` | `owner@demo.traceguard.local` | Login email the seed gives the demo owner |
+| `DEMO_OWNER_PASSWORD` | empty | Optional fixed demo password; leave empty to generate one |
+| `DEMO_ORG_NAME` | `TRACEGUARD Demo` | Demo organisation name |
+| `DEMO_ORG_SLUG` | `demo` | Demo organisation slug |
+| `API_BASE_URL` (Flutter) | `http://localhost:8000` (local) | API base URL for the client |
 
 ## Limitations and next milestones
 
-- No authentication or authorization yet. `X-Analyst` is an unverified label.
 - The executor is simulated. No real host, account or firewall is changed, so
   an execution record proves the flow, not a real containment.
 - An execution cannot be undone or re-run through the API; a failure stays in
   the audit trail.
 - No blocking, isolation or other automatic response. An analyst must decide.
 - The engine rescans all events on each run; no incremental or streaming mode.
-- Tables are created with `create_all`; migrations come later.
-- CORS is open for local development.
+- The role set is fixed (owner, admin, analyst, viewer). There are no custom
+  roles or per-object permissions yet.
+- There is no email service: an invite is a one-time code that an admin copies
+  and shares. There is no self-service "forgot password" flow yet.
+- Sessions are Bearer tokens in secure storage. No cookie mode is implemented.
+- Login lockout state is kept in the database and counts per email and per
+  IP. Behind a reverse proxy, make sure the proxy passes the real client IP.
+- The Alembic migration `0001` creates the whole schema on a fresh database.
+  An older Milestone 5 SQLite demo file is not upgraded in place; start the
+  demo database again with `alembic upgrade head` and `python -m app.seed`.
+- CORS is open (`*`) for local development. Restrict it before a public
+  deployment.
+- Only the web platform folder is in the repository. `flutter_secure_storage`
+  also works on Android once you add the Android platform folder
+  (`flutter create --platforms=android .`).
 - Footprint edges are rebuilt from the full event history on each run; the
   learning window is a fixed 70% split, not a calendar period.
 - Attack paths link findings by a shared host only. A longer causal link (for

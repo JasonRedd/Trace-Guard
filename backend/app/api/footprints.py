@@ -4,6 +4,7 @@ GET /api/footprints           - entity list with known/new edge counts
 GET /api/footprints/{entity}  - one entity, known edges against new edges
 
 The JSON is deliberately flat so the Flutter screen can draw it directly.
+Both routes need a signed-in user and only read the caller's organisation.
 """
 
 from collections import defaultdict
@@ -12,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..auth import AuthContext, get_auth_context
 from ..database import get_db
 from ..engine.footprint import KNOWN_EDGE_MIN_OBSERVATIONS
 from ..models import FootprintEdge
@@ -42,9 +44,14 @@ def _edge_out(row: FootprintEdge) -> FootprintEdgeOut:
 
 
 @router.get("/footprints", response_model=list[FootprintSummaryOut])
-def list_footprints(db: Session = Depends(get_db)) -> list[FootprintSummaryOut]:
-    """Return every entity that has a footprint, entities with new edges first."""
-    rows = list(db.scalars(select(FootprintEdge)))
+def list_footprints(
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+) -> list[FootprintSummaryOut]:
+    """Return every entity of the caller's org that has a footprint."""
+    rows = list(
+        db.scalars(select(FootprintEdge).where(FootprintEdge.org_id == auth.org.id))
+    )
     grouped: dict[str, list[FootprintEdge]] = defaultdict(list)
     for row in rows:
         grouped[row.entity_key].append(row)
@@ -70,12 +77,19 @@ def list_footprints(db: Session = Depends(get_db)) -> list[FootprintSummaryOut]:
 
 
 @router.get("/footprints/{entity_key}", response_model=FootprintDetailOut)
-def get_footprint(entity_key: str, db: Session = Depends(get_db)) -> FootprintDetailOut:
+def get_footprint(
+    entity_key: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+) -> FootprintDetailOut:
     """Return one entity footprint: its known edges and its new edges."""
     rows = list(
         db.scalars(
             select(FootprintEdge)
-            .where(FootprintEdge.entity_key == entity_key)
+            .where(
+                FootprintEdge.org_id == auth.org.id,
+                FootprintEdge.entity_key == entity_key,
+            )
             .order_by(FootprintEdge.edge_kind, FootprintEdge.target)
         )
     )

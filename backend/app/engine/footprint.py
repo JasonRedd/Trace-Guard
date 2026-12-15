@@ -228,13 +228,16 @@ def collect_edges(
     return edges
 
 
-def sync_edges(db: Session, edges: dict[tuple[str, str, str], Edge]) -> None:
-    """Replace the stored edge rows with the current set."""
-    db.execute(delete(FootprintEdge))
+def sync_edges(
+    db: Session, edges: dict[tuple[str, str, str], Edge], org_id: int
+) -> None:
+    """Replace the stored edge rows of one org with the current set."""
+    db.execute(delete(FootprintEdge).where(FootprintEdge.org_id == org_id))
     now = utcnow()
     for edge in edges.values():
         db.add(
             FootprintEdge(
+                org_id=org_id,
                 entity_type=edge.entity_type,
                 entity_key=edge.entity_key,
                 edge_kind=edge.edge_kind,
@@ -361,8 +364,9 @@ def run_footprint(
     db: Session,
     events: list[SecurityEvent],
     flows: list[NetworkFlow] | None = None,
+    org_id: int = 0,
 ) -> tuple[dict[tuple[str, str, str], Edge], list[Candidate]]:
-    """Rebuild the stored footprint and return its new-edge findings."""
+    """Rebuild the stored footprint of one org and return its new-edge findings."""
     edges = collect_edges(events, flows)
-    sync_edges(db, edges)
+    sync_edges(db, edges, org_id)
     return edges, detect_new_edges(edges)

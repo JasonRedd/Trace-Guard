@@ -355,3 +355,139 @@ class ProposalExecutionOut(BaseModel):
     dry_run_default: bool
     execution: ExecutionOut | None = None
     audit: list[ExecutionAuditOut] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Accounts, sessions, users and organisations (Milestone 6)
+# ---------------------------------------------------------------------------
+class RegisterIn(BaseModel):
+    """Create a new organisation and its first owner in one step."""
+
+    org_name: str = Field(min_length=1, max_length=200)
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=256)
+    full_name: str = Field(default="", max_length=200)
+
+    @field_validator("org_name")
+    @classmethod
+    def org_name_not_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("An organisation name is required.")
+        return cleaned
+
+
+class LoginIn(BaseModel):
+    """Email and password. ``org`` is only needed when one email exists in
+    more than one organisation."""
+
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=256)
+    org: str | None = Field(default=None, max_length=120)
+
+
+class OrgOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    slug: str
+    plan: str
+    is_active: bool
+    created_at: datetime
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    email: str
+    full_name: str
+    role: str
+    is_active: bool
+    created_at: datetime
+    last_login_at: datetime | None = None
+
+
+class AuthOut(BaseModel):
+    """A new session. The token is shown once and sent as a Bearer token."""
+
+    token: str
+    token_type: str = "bearer"
+    expires_at: datetime
+    idle_expires_at: datetime
+    user: UserOut
+    organisation: OrgOut
+
+
+class MeOut(BaseModel):
+    user: UserOut
+    organisation: OrgOut
+    permissions: list[str] = Field(default_factory=list)
+
+
+class RefreshOut(BaseModel):
+    token: str
+    token_type: str = "bearer"
+    expires_at: datetime
+    idle_expires_at: datetime
+
+
+class InviteAcceptIn(BaseModel):
+    token: str = Field(min_length=10, max_length=256)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class UserCreateIn(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    full_name: str = Field(default="", max_length=200)
+    role: str = Field(default="viewer", max_length=16)
+
+
+class UserCreatedOut(BaseModel):
+    """A new (inactive) user plus the one-time set-password link."""
+
+    user: UserOut
+    invite_token: str
+    invite_path: str
+    invite_expires_at: datetime
+
+
+class UserUpdateIn(BaseModel):
+    role: str | None = Field(default=None, max_length=16)
+    is_active: bool | None = None
+    full_name: str | None = Field(default=None, max_length=200)
+
+
+class OrgUpdateIn(BaseModel):
+    name: str | None = Field(default=None, max_length=200)
+    plan: str | None = Field(default=None, max_length=32)
+
+
+class IngestKeyIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+    @field_validator("name")
+    @classmethod
+    def name_not_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("A key name is required.")
+        return cleaned
+
+
+class IngestKeyOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    prefix: str
+    created_at: datetime
+    last_used_at: datetime | None = None
+    revoked_at: datetime | None = None
+
+
+class IngestKeyCreatedOut(IngestKeyOut):
+    """A new ingest key. ``api_key`` is shown only in this response."""
+
+    api_key: str

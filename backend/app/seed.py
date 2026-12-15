@@ -1,7 +1,8 @@
 """Demo data generator for TRACEGUARD.
 
-Creates seven days of normal activity for three users, then injects three
-attack-like behaviours on the last day:
+Creates one demo organisation, one demo owner and seven days of normal
+activity for three activity users, then injects attack-like behaviours on the
+last day:
 
   * alice logs in at 03:12 UTC (outside her normal 10:00 start)
   * bob runs mimikatz.exe (a rare process)
@@ -9,27 +10,34 @@ attack-like behaviours on the last day:
   * alice sends 450 MB to an external host she normally uses lightly
   * bob sends 620 MB to a brand-new external destination (footprint finding)
 
-Usage::
+The schema must already exist (``alembic upgrade head``). The seed never runs
+when the server starts; you run it yourself:
 
-    python -m app.seed            # add demo data and run the engine
+    python -m app.seed            # add the demo org and its data
     python -m app.seed --reset    # delete everything first
-    python -m app.seed --if-empty # only seed when the event table is empty
+
+The demo owner's password is generated and printed once. Set
+``DEMO_OWNER_PASSWORD`` to choose your own (it must still pass the password
+rules), or ``DEMO_OWNER_EMAIL`` to change the login email.
 """
 
 from __future__ import annotations
 
 import argparse
 import random
+import sys
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, inspect, select
 from sqlalchemy.orm import Session
 
-from .database import Base, SessionLocal, engine
+from . import config
+from .database import SessionLocal, engine
 from .engine import run_engine
 from .ingest import store_events
 from .models import (
     ActionExecution,
+    ActivityUser,
     Anomaly,
     Asset,
     AttackPath,
@@ -37,15 +45,26 @@ from .models import (
     BehaviourBaseline,
     ExecutionAudit,
     FootprintEdge,
+    IngestApiKey,
+    LoginAttempt,
     NetworkFlow,
+    Organisation,
     ProposalAudit,
     ProposedAction,
     SecurityEvent,
+    Session as UserSession,
     User,
+    UserInvite,
 )
 from .schemas import AssetRef, EventIn, NetworkInfo, ProcessInfo
+from .security import (
+    generate_password,
+    hash_password,
+    normalize_email,
+    password_problem,
+)
 
-# Demo users, their normal work start hour and their workstation.
+# Activity users, their normal work start hour and their workstation.
 USERS = [
     {
         "username": "alice",
@@ -290,7 +309,7 @@ def build_demo_events() -> list[EventIn]:
 
 
 def reset_database(db: Session) -> None:
-    """Delete all rows, in foreign-key-safe order."""
+    """Delete all rows of all organisations, in foreign-key-safe order."""
     for model in (
         ExecutionAudit,
         ActionExecution,
@@ -304,34 +323,54 @@ def reset_database(db: Session) -> None:
         NetworkFlow,
         SecurityEvent,
         Asset,
+        ActivityUser,
+        UserInvite,
+        UserSession,
+        IngestApiKey,
+        LoginAttempt,
         User,
+        Organisation,
     ):
         db.execute(delete(model))
     db.commit()
 
 
-def seed(db: Session, reset: bool = False) -> dict:
-    """Load demo data and run the behaviour engine."""
-    if reset:
-        reset_database(db)
-    events = build_demo_events()
-    store_events(db, events)
+def seed_data(db: Session, org_id: int) -> dict:
+    """Load the demo events and metadata into one org and run its engine.
 
-    # Add descriptive metadata to assets and users (ingest only knows names).
+    The caller creates the organisation. This helper is also used by the test
+    suite, which seeds into its own test organisation.
+    """
+    events = build_demo_events()
+    store_events(db, events, org_id)
+
+    # Add descriptive metadata to assets and activity users (ingest only
+    # knows names).
     for user in USERS:
-        row = db.scalar(select(User).where(User.username == user["username"]))
+        row = db.scalar(
+            select(ActivityUser).where(
+                ActivityUser.org_id == org_id, ActivityUser.username == user["username"]
+            )
+        )
         if row:
             row.display_name = user["display_name"]
             row.department = user["department"]
             row.role = "employee"
-        asset = db.scalar(select(Asset).where(Asset.hostname == user["hostname"]))
+        asset = db.scalar(
+            select(Asset).where(Asset.org_id == org_id, Asset.hostname == user["hostname"])
+        )
         if asset:
             asset.department = user["department"]
             asset.os = "Windows 11"
-    server = db.scalar(select(Asset).where(Asset.hostname == SERVER["hostname"]))
+    server = db.scalar(
+        select(Asset).where(
+            Asset.org_id == org_id, Asset.hostname == SERVER["hostname"]
+        )
+    )
     if server is None:
         db.add(
             Asset(
+                org_id=org_id,
                 hostname=SERVER["hostname"],
                 ip_address=SERVER["ip"],
                 os=SERVER["os"],
@@ -341,8 +380,64 @@ def seed(db: Session, reset: bool = False) -> dict:
         )
     db.commit()
 
-    result = run_engine(db)
+    result = run_engine(db, org_id)
     result["events"] = len(events)
+    return result
+
+
+def seed(
+    db: Session,
+    reset: bool = False,
+    owner_email: str | None = None,
+    owner_password: str | None = None,
+) -> dict:
+    """Create the demo organisation, its owner and the demo data.
+
+    Returns the engine result plus ``owner_email`` and ``owner_password``.
+    ``owner_password`` is the generated password when a new owner was made,
+    else None (the existing password is kept).
+    """
+    if reset:
+        reset_database(db)
+
+    org = db.scalar(select(Organisation).where(Organisation.slug == config.DEMO_ORG_SLUG))
+    if org is None:
+        org = Organisation(
+            name=config.DEMO_ORG_NAME,
+            slug=config.DEMO_ORG_SLUG,
+            plan="free",
+        )
+        db.add(org)
+        db.flush()
+
+    email = normalize_email(owner_email or config.DEMO_OWNER_EMAIL)
+    owner = db.scalar(
+        select(User).where(User.org_id == org.id, User.email == email)
+    )
+    generated_password: str | None = None
+    if owner is None:
+        chosen = owner_password or config.DEMO_OWNER_PASSWORD or generate_password()
+        problem = password_problem(chosen)
+        if problem is not None:
+            raise ValueError(f"The demo owner password is not allowed: {problem}")
+        owner = User(
+            org_id=org.id,
+            email=email,
+            password_hash=hash_password(chosen),
+            full_name="Demo Owner",
+            role="owner",
+            is_active=True,
+        )
+        db.add(owner)
+        db.commit()
+        if not owner_password and not config.DEMO_OWNER_PASSWORD:
+            generated_password = chosen
+
+    result = seed_data(db, org.id)
+    result["org_name"] = org.name
+    result["org_slug"] = org.slug
+    result["owner_email"] = email
+    result["owner_password"] = generated_password
     return result
 
 
@@ -351,29 +446,58 @@ def _has_data(db: Session) -> bool:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Seed TRACEGUARD demo data.")
+    parser = argparse.ArgumentParser(description="Seed the TRACEGUARD demo organisation.")
     parser.add_argument("--reset", action="store_true", help="delete existing data first")
     parser.add_argument(
         "--if-empty",
         action="store_true",
-        help="seed only when no security events exist (used by Docker startup)",
+        help="seed only when no security events exist",
+    )
+    parser.add_argument("--email", default=None, help="login email for the demo owner")
+    parser.add_argument(
+        "--password",
+        default=None,
+        help="password for a new demo owner (default: generate one)",
     )
     args = parser.parse_args()
 
-    Base.metadata.create_all(bind=engine)
+    tables = set(inspect(engine).get_table_names())
+    if "organisations" not in tables:
+        print(
+            "Database is not migrated. Run: alembic upgrade head",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     with SessionLocal() as db:
         if args.if_empty and _has_data(db):
             print("Seed skipped: database already has events.")
             return
-        result = seed(db, reset=args.reset)
+        try:
+            result = seed(
+                db,
+                reset=args.reset,
+                owner_email=args.email,
+                owner_password=args.password,
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            sys.exit(1)
         print(
             "Seed complete: "
             f"{result['events']} events, {result['baselines_updated']} baselines, "
             f"{result['anomalies_found']} anomalies, "
             f"{result['footprint_edges']} footprint edges "
             f"({result['footprint_findings']} new-edge findings), "
-            f"{result['attack_paths']} attack paths."
+            f"{result['attack_paths']} attack paths, "
+            f"{result['proposals_created']} new proposals."
         )
+        print(f"Organisation: {result['org_name']} (slug: {result['org_slug']})")
+        print(f"Owner login:  {result['owner_email']}")
+        if result["owner_password"]:
+            print(f"Owner password (shown once): {result['owner_password']}")
+        else:
+            print("Owner password: unchanged (the owner already existed).")
 
 
 if __name__ == "__main__":

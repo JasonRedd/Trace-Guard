@@ -74,14 +74,14 @@ def test_engine_endpoint_on_empty_database(client):
     assert client.get("/api/anomalies").json() == []
 
 
-def test_ingest_then_engine_via_api(client):
+def test_ingest_then_engine_via_api(client, ingest_headers):
     payload = {
         "event_type": "login",
         "timestamp": "2026-12-08T03:10:00Z",
         "user": "eve",
         "asset": {"hostname": "ws-77", "ip": "10.0.0.77"},
     }
-    assert client.post("/api/ingest", json=payload).status_code == 201
+    assert client.post("/api/ingest", json=payload, headers=ingest_headers).status_code == 201
 
     # No baseline yet, so the engine must not invent an anomaly.
     response = client.post("/api/engine/run")

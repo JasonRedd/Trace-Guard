@@ -218,12 +218,18 @@ def group_findings(findings: list[Anomaly]) -> list[PathGroup]:
     return groups
 
 
-def sync_paths(db: Session, run_id: str) -> int:
-    """Rebuild the stored paths from the findings of this run."""
-    findings = list(db.scalars(select(Anomaly).where(Anomaly.engine_run_id == run_id)))
+def sync_paths(db: Session, run_id: str, org_id: int) -> int:
+    """Rebuild the stored paths of one org from the findings of this run."""
+    findings = list(
+        db.scalars(
+            select(Anomaly).where(
+                Anomaly.org_id == org_id, Anomaly.engine_run_id == run_id
+            )
+        )
+    )
     groups = group_findings(findings)
 
-    existing = list(db.scalars(select(AttackPath)))
+    existing = list(db.scalars(select(AttackPath).where(AttackPath.org_id == org_id)))
     by_key = {path.path_key: path for path in existing}
     used: set[int] = set()
     now = utcnow()
@@ -247,7 +253,9 @@ def sync_paths(db: Session, run_id: str) -> int:
             row = best
 
         if row is None:
-            row = AttackPath(path_key=group.path_key, status=PATH_OPEN, created_at=now)
+            row = AttackPath(
+                org_id=org_id, path_key=group.path_key, status=PATH_OPEN, created_at=now
+            )
             db.add(row)
         else:
             db.execute(delete(AttackPathStep).where(AttackPathStep.path_id == row.id))
@@ -273,6 +281,7 @@ def sync_paths(db: Session, run_id: str) -> int:
             )
             db.add(
                 AttackPathStep(
+                    org_id=org_id,
                     path_id=row.id,
                     step_order=order,
                     anomaly_id=anomaly.id,
@@ -328,15 +337,19 @@ def containment_for(path: AttackPath) -> ProposalSpec:
     )
 
 
-def sync_path_proposals(db: Session) -> int:
+def sync_path_proposals(db: Session, org_id: int) -> int:
     """Give each path exactly one containment proposal.
 
     A path that already has a proposal keeps it, decided or pending, so a
     decision is never lost and no duplicate is made. Returns the number of
     new proposals. The caller commits.
     """
-    paths = list(db.scalars(select(AttackPath).order_by(AttackPath.id)))
-    existing_keys = set(db.scalars(select(ProposedAction.dedupe_key)))
+    paths = list(
+        db.scalars(select(AttackPath).where(AttackPath.org_id == org_id).order_by(AttackPath.id))
+    )
+    existing_keys = set(
+        db.scalars(select(ProposedAction.dedupe_key).where(ProposedAction.org_id == org_id))
+    )
     now = utcnow()
     created = 0
 
@@ -355,6 +368,7 @@ def sync_path_proposals(db: Session) -> int:
         spec = containment_for(path)
         key = f"{prefix}{spec.action_type}|{spec.target}"
         proposal = ProposedAction(
+            org_id=org_id,
             dedupe_key=key,
             anomaly_id=first_step.anomaly_id,
             action_type=spec.action_type,
@@ -368,6 +382,7 @@ def sync_path_proposals(db: Session) -> int:
         db.flush()
         db.add(
             ProposalAudit(
+                org_id=org_id,
                 proposal_id=proposal.id,
                 from_status=None,
                 to_status=PENDING,
@@ -383,11 +398,11 @@ def sync_path_proposals(db: Session) -> int:
     return created
 
 
-def run_attack_paths(db: Session, run_id: str) -> tuple[int, int]:
-    """Rebuild the paths, then add the missing path proposals.
+def run_attack_paths(db: Session, run_id: str, org_id: int) -> tuple[int, int]:
+    """Rebuild the paths of one org, then add the missing path proposals.
 
     Returns ``(path_count, proposals_created)``. The caller commits.
     """
-    path_count = sync_paths(db, run_id)
-    proposals_created = sync_path_proposals(db)
+    path_count = sync_paths(db, run_id, org_id)
+    proposals_created = sync_path_proposals(db, org_id)
     return path_count, proposals_created

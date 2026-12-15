@@ -2,7 +2,7 @@
 
 from sqlalchemy import func, select
 
-from app.models import Asset, NetworkFlow, SecurityEvent, User
+from app.models import ActivityUser, Asset, NetworkFlow, SecurityEvent
 
 
 def _login_payload() -> dict:
@@ -16,8 +16,8 @@ def _login_payload() -> dict:
     }
 
 
-def test_ingest_single_event_creates_entities(client, db):
-    response = client.post("/api/ingest", json=_login_payload())
+def test_ingest_single_event_creates_entities(client, db, ingest_headers):
+    response = client.post("/api/ingest", json=_login_payload(), headers=ingest_headers)
 
     assert response.status_code == 201
     body = response.json()
@@ -30,13 +30,13 @@ def test_ingest_single_event_creates_entities(client, db):
     assert event.event_type == "login"
     assert event.username == "dave"
 
-    user = db.scalar(select(User).where(User.username == "dave"))
+    user = db.scalar(select(ActivityUser).where(ActivityUser.username == "dave"))
     asset = db.scalar(select(Asset).where(Asset.hostname == "ws-99"))
     assert user is not None and asset is not None
     assert asset.ip_address == "10.0.0.99"
 
 
-def test_ingest_network_event_creates_flow(client, db):
+def test_ingest_network_event_creates_flow(client, db, ingest_headers):
     payload = {
         "event_type": "network_flow",
         "timestamp": "2026-12-08T10:00:00Z",
@@ -53,12 +53,12 @@ def test_ingest_network_event_creates_flow(client, db):
         "source": "unit-test",
     }
 
-    response = client.post("/api/ingest", json=[payload, _login_payload()])
+    response = client.post("/api/ingest", json=[payload, _login_payload()], headers=ingest_headers)
 
     assert response.status_code == 201
     assert response.json()["stored"] == 2
     assert db.scalar(select(func.count()).select_from(SecurityEvent)) == 2
-    assert db.scalar(select(func.count()).select_from(User)) == 1
+    assert db.scalar(select(func.count()).select_from(ActivityUser)) == 1
     assert db.scalar(select(func.count()).select_from(Asset)) == 1
 
     flow = db.scalar(select(NetworkFlow))
@@ -68,13 +68,13 @@ def test_ingest_network_event_creates_flow(client, db):
     assert flow.user.username == "dave"
 
 
-def test_ingest_rejects_empty_batch(client):
-    response = client.post("/api/ingest", json=[])
+def test_ingest_rejects_empty_batch(client, ingest_headers):
+    response = client.post("/api/ingest", json=[], headers=ingest_headers)
     assert response.status_code == 422
 
 
-def test_ingest_rejects_bad_timestamp(client):
+def test_ingest_rejects_bad_timestamp(client, ingest_headers):
     payload = _login_payload()
     payload["timestamp"] = "not-a-date"
-    response = client.post("/api/ingest", json=payload)
+    response = client.post("/api/ingest", json=payload, headers=ingest_headers)
     assert response.status_code == 422

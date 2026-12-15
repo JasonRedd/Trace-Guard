@@ -340,20 +340,33 @@ def detect_event_volume_spikes(events: list[SecurityEvent], baselines: BaselineR
 # ---------------------------------------------------------------------------
 # Orchestration
 # ---------------------------------------------------------------------------
-def run_engine(db: Session) -> dict:
-    """Rebuild baselines, score activity, and save anomalies.
+def run_engine(db: Session, org_id: int) -> dict:
+    """Rebuild baselines, score activity, and save anomalies for one org.
 
-    Returns a summary dict for the API response.
+    Only the events and flows of ``org_id`` are read and written. Returns a
+    summary dict for the API response.
     """
     run_id = uuid.uuid4().hex
-    baseline_result = compute_baselines(db)
+    baseline_result = compute_baselines(db, org_id)
 
-    events = list(db.scalars(select(SecurityEvent).order_by(SecurityEvent.timestamp)))
-    flows = list(db.scalars(select(NetworkFlow).order_by(NetworkFlow.timestamp)))
+    events = list(
+        db.scalars(
+            select(SecurityEvent)
+            .where(SecurityEvent.org_id == org_id)
+            .order_by(SecurityEvent.timestamp)
+        )
+    )
+    flows = list(
+        db.scalars(
+            select(NetworkFlow)
+            .where(NetworkFlow.org_id == org_id)
+            .order_by(NetworkFlow.timestamp)
+        )
+    )
 
     # Footprint Intelligence learns the relationship edges, then adds its own
     # new-edge findings next to the Behaviour Intelligence findings.
-    footprint_edges, footprint_candidates = run_footprint(db, events, flows)
+    footprint_edges, footprint_candidates = run_footprint(db, events, flows, org_id)
 
     candidates: list[Candidate] = []
     candidates += detect_off_hours_logins(events, baseline_result)
@@ -362,14 +375,16 @@ def run_engine(db: Session) -> dict:
     candidates += detect_event_volume_spikes(events, baseline_result)
     candidates += footprint_candidates
 
-    existing = {a.dedupe_key: a for a in db.scalars(select(Anomaly))}
+    existing = {
+        a.dedupe_key: a for a in db.scalars(select(Anomaly).where(Anomaly.org_id == org_id))
+    }
     seen: set[str] = set()
     for candidate in candidates:
         key = candidate.dedupe_key
         seen.add(key)
         row = existing.get(key)
         if row is None:
-            row = Anomaly(dedupe_key=key)
+            row = Anomaly(org_id=org_id, dedupe_key=key)
             db.add(row)
         row.entity_type = candidate.entity_type
         row.entity_key = candidate.entity_key
@@ -392,12 +407,12 @@ def run_engine(db: Session) -> dict:
     # Remove findings that no longer match the data (for example after a
     # re-seed), then create the missing pending proposals. An existing
     # proposal keeps its decision, so an approval is never lost on a rescan.
-    proposals_created = sync_proposals(db, run_id)
+    proposals_created = sync_proposals(db, run_id, org_id)
 
     # Attack Path Intelligence links the saved findings into ordered chains
     # and gives each chain one containment proposal. It reads the anomalies
     # of this run only; it does not change any score.
-    attack_paths, path_proposals = run_attack_paths(db, run_id)
+    attack_paths, path_proposals = run_attack_paths(db, run_id, org_id)
     proposals_created += path_proposals
     db.commit()
 

@@ -1,5 +1,10 @@
 # TRACEGUARD local stack: PostgreSQL + FastAPI.
 # Run from the repository root:  docker compose up --build
+#
+# On start the API container runs the Alembic migrations, then starts uvicorn.
+# The server never seeds data. Create the demo organisation and its owner
+# (password printed once) with:
+#   docker compose exec api python -m app.seed
 
 services:
   db:
@@ -25,15 +30,28 @@ services:
     environment:
       # Host "db" is the Compose service name.
       DATABASE_URL: postgresql+psycopg://traceguard:traceguard@db:5432/traceguard
+      # New settings. Set them in a root .env file to override the defaults.
+      EXECUTION_DRY_RUN: ${EXECUTION_DRY_RUN:-true}
+      TRACEGUARD_WINDOW_HOURS: ${TRACEGUARD_WINDOW_HOURS:-24}
+      SESSION_IDLE_HOURS: ${SESSION_IDLE_HOURS:-12}
+      SESSION_MAX_HOURS: ${SESSION_MAX_HOURS:-168}
+      LOGIN_MAX_FAILURES: ${LOGIN_MAX_FAILURES:-5}
+      LOGIN_ATTEMPT_WINDOW_MINUTES: ${LOGIN_ATTEMPT_WINDOW_MINUTES:-15}
+      LOGIN_LOCKOUT_MINUTES: ${LOGIN_LOCKOUT_MINUTES:-15}
+      INVITE_EXPIRE_HOURS: ${INVITE_EXPIRE_HOURS:-72}
+      DEMO_ORG_NAME: ${DEMO_ORG_NAME:-TRACEGUARD Demo}
+      DEMO_ORG_SLUG: ${DEMO_ORG_SLUG:-demo}
+      DEMO_OWNER_EMAIL: ${DEMO_OWNER_EMAIL:-owner@demo.traceguard.local}
+      DEMO_OWNER_PASSWORD: ${DEMO_OWNER_PASSWORD:-}
     ports:
       - "8000:8000"
     depends_on:
       db:
         condition: service_healthy
-    # Seed demo data on first start (no-op when events already exist), then
-    # start the API. The engine runs as part of the seed.
+    # Create or update the schema, then start the API. No demo data is loaded
+    # automatically; run "docker compose exec api python -m app.seed" yourself.
     command: >
-      sh -c "python -m app.seed --if-empty &&
+      sh -c "alembic upgrade head &&
              uvicorn app.main:app --host 0.0.0.0 --port 8000"
 
 volumes:

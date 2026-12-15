@@ -17,6 +17,8 @@ from app.engine import run_engine
 from app.engine.proposals import propose_for
 from app.models import Anomaly, ProposalAudit, ProposedAction
 
+ACTOR = "owner@test.traceguard.local"  # the signed-in owner in conftest.py
+
 
 def _anomaly(**overrides) -> SimpleNamespace:
     """Small stand-in with only the fields the rules read."""
@@ -114,7 +116,6 @@ def test_repeat_engine_run_keeps_decisions_and_creates_no_duplicates(client, see
 
     response = client.post(
         f"/api/proposals/{proposal.id}/approve",
-        headers={"X-Analyst": "jaisun"},
     )
     assert response.status_code == 200
 
@@ -127,7 +128,7 @@ def test_repeat_engine_run_keeps_decisions_and_creates_no_duplicates(client, see
 
     refreshed = db.get(ProposedAction, proposal.id)
     assert refreshed.status == "approved"
-    assert refreshed.decided_by == "jaisun"
+    assert refreshed.decided_by == ACTOR
 
 
 # ---------------------------------------------------------------------------
@@ -171,26 +172,25 @@ def test_approve_sets_actor_and_writes_audit_row(client, seeded_db, db):
     response = client.post(
         f"/api/proposals/{proposal_id}/approve",
         json={"note": "Confirmed with the user."},
-        headers={"X-Analyst": "murari"},
     )
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "approved"
-    assert body["decided_by"] == "murari"
+    assert body["decided_by"] == ACTOR
     assert body["decided_at"] is not None
     assert body["note"] == "Confirmed with the user."
 
     audit = client.get(f"/api/proposals/{proposal_id}/audit").json()
     assert [row["to_status"] for row in audit] == ["pending", "approved"]
     assert audit[-1]["from_status"] == "pending"
-    assert audit[-1]["actor"] == "murari"
+    assert audit[-1]["actor"] == ACTOR
     assert audit[-1]["note"] == "Confirmed with the user."
 
 
-def test_actor_defaults_to_analyst(client, seeded_db, db):
+def test_actor_is_the_signed_in_user(client, seeded_db, db):
     proposal_id = db.scalar(select(ProposedAction.id))
     body = client.post(f"/api/proposals/{proposal_id}/approve").json()
-    assert body["decided_by"] == "analyst"
+    assert body["decided_by"] == ACTOR
 
 
 def test_reject_requires_a_note(client, seeded_db, db):
@@ -240,7 +240,6 @@ def test_bulk_approve_is_atomic(client, seeded_db, db):
     response = client.post(
         "/api/proposals/bulk-approve",
         json={"proposal_ids": ids, "note": "Approved as a batch."},
-        headers={"X-Analyst": "jaisun"},
     )
     assert response.status_code == 200
     assert response.json()["approved"] == 3
@@ -249,7 +248,7 @@ def test_bulk_approve_is_atomic(client, seeded_db, db):
     for proposal_id in ids:
         proposal = db.get(ProposedAction, proposal_id)
         assert proposal.status == "approved"
-        assert proposal.decided_by == "jaisun"
+        assert proposal.decided_by == ACTOR
         audit = client.get(f"/api/proposals/{proposal_id}/audit").json()
         assert [row["to_status"] for row in audit] == ["pending", "approved"]
 
@@ -283,13 +282,13 @@ def test_bulk_approve_unknown_id_is_404(client, seeded_db, db):
 # ---------------------------------------------------------------------------
 def test_recent_activity_is_newest_first(client, seeded_db, db):
     proposal_id = db.scalar(select(ProposedAction.id))
-    client.post(f"/api/proposals/{proposal_id}/approve", headers={"X-Analyst": "jaisun"})
+    client.post(f"/api/proposals/{proposal_id}/approve")
 
     rows = client.get("/api/audit/recent").json()
     assert len(rows) >= 2
     assert rows[0]["proposal_id"] == proposal_id
     assert rows[0]["to_status"] == "approved"
-    assert rows[0]["actor"] == "jaisun"
+    assert rows[0]["actor"] == ACTOR
 
     timestamps = [row["created_at"] for row in rows]
     assert timestamps == sorted(timestamps, reverse=True)

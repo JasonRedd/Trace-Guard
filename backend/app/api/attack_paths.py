@@ -3,13 +3,15 @@
 GET /api/attack-paths       - every path, highest risk first, with a summary
 GET /api/attack-paths/{id}  - one path with its ordered steps
 
-The JSON is flat so the Flutter timeline can draw it directly.
+The JSON is flat so the Flutter timeline can draw it directly. Both routes
+need a signed-in user and only read the caller's organisation.
 """
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..auth import AuthContext, get_auth_context
 from ..database import get_db
 from ..models import AttackPath, AttackPathStep
 from ..schemas import AttackPathDetailOut, AttackPathStepOut, AttackPathSummaryOut
@@ -48,9 +50,18 @@ def _summary(row: AttackPath, steps: list[AttackPathStep]) -> AttackPathSummaryO
 
 
 @router.get("/attack-paths", response_model=list[AttackPathSummaryOut])
-def list_attack_paths(db: Session = Depends(get_db)) -> list[AttackPathSummaryOut]:
-    """Return every linked path, highest risk first."""
-    paths = list(db.scalars(select(AttackPath).order_by(AttackPath.risk_score.desc())))
+def list_attack_paths(
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+) -> list[AttackPathSummaryOut]:
+    """Return every linked path of the caller's organisation, highest risk first."""
+    paths = list(
+        db.scalars(
+            select(AttackPath)
+            .where(AttackPath.org_id == auth.org.id)
+            .order_by(AttackPath.risk_score.desc())
+        )
+    )
     summaries: list[AttackPathSummaryOut] = []
     for path in paths:
         steps = list(
@@ -65,9 +76,17 @@ def list_attack_paths(db: Session = Depends(get_db)) -> list[AttackPathSummaryOu
 
 
 @router.get("/attack-paths/{path_id}", response_model=AttackPathDetailOut)
-def get_attack_path(path_id: int, db: Session = Depends(get_db)) -> AttackPathDetailOut:
+def get_attack_path(
+    path_id: int,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+) -> AttackPathDetailOut:
     """Return one path with its steps in time order."""
-    path = db.get(AttackPath, path_id)
+    path = db.scalar(
+        select(AttackPath).where(
+            AttackPath.id == path_id, AttackPath.org_id == auth.org.id
+        )
+    )
     if path is None:
         raise HTTPException(status_code=404, detail="Attack path not found")
 

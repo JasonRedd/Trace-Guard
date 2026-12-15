@@ -229,7 +229,7 @@ def proposal_key(anomaly: Anomaly, spec: ProposalSpec) -> str:
     return f"{anomaly.dedupe_key}|{spec.action_type}|{spec.target}"
 
 
-def sync_proposals(db: Session, run_id: str) -> int:
+def sync_proposals(db: Session, run_id: str, org_id: int) -> int:
     """Apply the rule set to the anomalies of one engine run.
 
     * Removes anomalies from older runs, plus their proposals and audit rows.
@@ -240,7 +240,13 @@ def sync_proposals(db: Session, run_id: str) -> int:
     """
     # 1. Anomalies that this run did not produce are stale. Remove their
     #    proposals first, then the anomalies themselves (foreign keys).
-    stale_ids = list(db.scalars(select(Anomaly.id).where(Anomaly.engine_run_id != run_id)))
+    stale_ids = list(
+        db.scalars(
+            select(Anomaly.id).where(
+                Anomaly.org_id == org_id, Anomaly.engine_run_id != run_id
+            )
+        )
+    )
     if stale_ids:
         stale_proposals = list(
             db.scalars(select(ProposedAction.id).where(ProposedAction.anomaly_id.in_(stale_ids)))
@@ -254,8 +260,16 @@ def sync_proposals(db: Session, run_id: str) -> int:
         db.flush()
 
     # 2. Create the missing proposals for the current anomalies.
-    anomalies = list(db.scalars(select(Anomaly).where(Anomaly.engine_run_id == run_id)))
-    existing_keys = set(db.scalars(select(ProposedAction.dedupe_key)))
+    anomalies = list(
+        db.scalars(
+            select(Anomaly).where(
+                Anomaly.org_id == org_id, Anomaly.engine_run_id == run_id
+            )
+        )
+    )
+    existing_keys = set(
+        db.scalars(select(ProposedAction.dedupe_key).where(ProposedAction.org_id == org_id))
+    )
 
     created = 0
     now = utcnow()
@@ -265,6 +279,7 @@ def sync_proposals(db: Session, run_id: str) -> int:
             if key in existing_keys:
                 continue
             proposal = ProposedAction(
+                org_id=org_id,
                 dedupe_key=key,
                 anomaly_id=anomaly.id,
                 action_type=spec.action_type,
@@ -279,6 +294,7 @@ def sync_proposals(db: Session, run_id: str) -> int:
             # The first audit row records how the proposal came to exist.
             db.add(
                 ProposalAudit(
+                    org_id=org_id,
                     proposal_id=proposal.id,
                     from_status=None,
                     to_status=PENDING,

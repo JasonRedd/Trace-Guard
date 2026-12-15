@@ -14,6 +14,7 @@ __pycache__/
 # Environment files (may hold secrets)
 .env
 .env.*
+!.env.example
 
 # Flutter / Dart
 flutter_client/.dart_tool/

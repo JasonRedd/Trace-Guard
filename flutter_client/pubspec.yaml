@@ -1,5 +1,5 @@
 name: traceguard_client
-description: TRACEGUARD client - anomalies, approvals, executions, attack paths and the incident report (Milestone 5).
+description: TRACEGUARD client - sign in, anomalies, approvals, executions, attack paths, team, and the incident report.
 publish_to: "none"
 version: 0.1.0+1
 
@@ -10,6 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   http: ^1.2.0
+  flutter_secure_storage: ^9.2.2
 
 dev_dependencies:
   flutter_test:

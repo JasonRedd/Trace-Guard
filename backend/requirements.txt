@@ -1,9 +1,11 @@
-# TRACEGUARD backend dependencies (Milestone 1)
+# TRACEGUARD backend dependencies
 fastapi>=0.110,<1.0
 uvicorn[standard]>=0.29
 SQLAlchemy>=2.0,<3.0
 psycopg[binary]>=3.1
 pydantic>=2.6
+alembic>=1.13
+bcrypt>=4.1
 
 # Tests
 pytest>=8.0

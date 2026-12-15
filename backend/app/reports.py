@@ -55,10 +55,12 @@ def _naive(value: datetime | None) -> datetime:
     return value.astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def _steps_by_path(db: Session) -> dict[int, list[AttackPathStep]]:
+def _steps_by_path(db: Session, org_id: int) -> dict[int, list[AttackPathStep]]:
     grouped: dict[int, list[AttackPathStep]] = {}
     for step in db.scalars(
-        select(AttackPathStep).order_by(AttackPathStep.path_id, AttackPathStep.step_order)
+        select(AttackPathStep)
+        .where(AttackPathStep.org_id == org_id)
+        .order_by(AttackPathStep.path_id, AttackPathStep.step_order)
     ):
         grouped.setdefault(step.path_id, []).append(step)
     return grouped
@@ -83,23 +85,57 @@ def _execution_dict(row: ActionExecution) -> dict:
     }
 
 
-def build_incident_report(db: Session) -> dict:
-    """Build the whole incident report from the stored data."""
-    events = list(db.scalars(select(SecurityEvent).order_by(SecurityEvent.timestamp, SecurityEvent.id)))
-    anomalies = list(db.scalars(select(Anomaly).order_by(Anomaly.score.desc(), Anomaly.id)))
-    paths = list(db.scalars(select(AttackPath).order_by(AttackPath.risk_score.desc(), AttackPath.id)))
-    steps = _steps_by_path(db)
-    proposals = list(db.scalars(select(ProposedAction).order_by(ProposedAction.id)))
+def build_incident_report(db: Session, org_id: int) -> dict:
+    """Build the whole incident report from the stored data of one org."""
+    events = list(
+        db.scalars(
+            select(SecurityEvent)
+            .where(SecurityEvent.org_id == org_id)
+            .order_by(SecurityEvent.timestamp, SecurityEvent.id)
+        )
+    )
+    anomalies = list(
+        db.scalars(
+            select(Anomaly)
+            .where(Anomaly.org_id == org_id)
+            .order_by(Anomaly.score.desc(), Anomaly.id)
+        )
+    )
+    paths = list(
+        db.scalars(
+            select(AttackPath)
+            .where(AttackPath.org_id == org_id)
+            .order_by(AttackPath.risk_score.desc(), AttackPath.id)
+        )
+    )
+    steps = _steps_by_path(db, org_id)
+    proposals = list(
+        db.scalars(
+            select(ProposedAction)
+            .where(ProposedAction.org_id == org_id)
+            .order_by(ProposedAction.id)
+        )
+    )
     executions = list(
         db.scalars(
-            select(ActionExecution).order_by(ActionExecution.created_at, ActionExecution.id)
+            select(ActionExecution)
+            .where(ActionExecution.org_id == org_id)
+            .order_by(ActionExecution.created_at, ActionExecution.id)
         )
     )
     proposal_audit = list(
-        db.scalars(select(ProposalAudit).order_by(ProposalAudit.created_at, ProposalAudit.id))
+        db.scalars(
+            select(ProposalAudit)
+            .where(ProposalAudit.org_id == org_id)
+            .order_by(ProposalAudit.created_at, ProposalAudit.id)
+        )
     )
     execution_audit = list(
-        db.scalars(select(ExecutionAudit).order_by(ExecutionAudit.created_at, ExecutionAudit.id))
+        db.scalars(
+            select(ExecutionAudit)
+            .where(ExecutionAudit.org_id == org_id)
+            .order_by(ExecutionAudit.created_at, ExecutionAudit.id)
+        )
     )
 
     times = [event.timestamp for event in events]

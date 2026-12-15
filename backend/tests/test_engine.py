@@ -80,9 +80,9 @@ def test_baselines_are_stored_per_entity(seeded_db, db):
     assert login.sample_count >= 7
 
 
-def test_engine_is_idempotent(seeded_db, db):
+def test_engine_is_idempotent(seeded_db, db, org_ctx):
     before = db.scalar(select(func.count()).select_from(Anomaly))
-    run_engine(db)
+    run_engine(db, org_ctx["org"].id)
     after = db.scalar(select(func.count()).select_from(Anomaly))
     assert before == after, "A repeat run must update rows, not duplicate them."
 

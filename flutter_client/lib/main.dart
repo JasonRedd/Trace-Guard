@@ -1,16 +1,19 @@
-/// TRACEGUARD Flutter client, Milestone 5.
+/// TRACEGUARD Flutter client.
 ///
-/// Tabs for the anomaly list, the approval queue, the footprint view, the
-/// attack paths and the incident report. The queue can approve or reject a
-/// proposed containment action, and an approved action has a Run button that
-/// shows its stored result. An attack path draws its chain as a vertical
-/// timeline. Nothing runs by itself, and the executor is simulated.
+/// The app opens on a welcome screen. After sign-in (login, register or an
+/// invite code) the session token is kept in secure storage and the five
+/// data tabs open: anomalies, approvals, footprints, attack paths and the
+/// incident report. Admins and owners also get a Team screen from the account
+/// menu. Nothing runs by itself, and the executor is simulated.
 library;
 
 import 'package:flutter/material.dart';
 
 import 'api_client.dart';
+import 'models.dart';
 import 'screens/home_shell.dart';
+import 'screens/welcome_screen.dart';
+import 'session_store.dart';
 
 void main() {
   runApp(const TraceguardApp());
@@ -29,7 +32,118 @@ class TraceguardApp extends StatelessWidget {
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF3355CC)),
         scaffoldBackgroundColor: const Color(0xFFF6F7FB),
       ),
-      home: HomeShell(api: ApiClient()),
+      home: const AuthGate(),
+    );
+  }
+}
+
+/// Decides between the welcome/login flow and the signed-in app.
+class AuthGate extends StatefulWidget {
+  const AuthGate({super.key});
+
+  @override
+  State<AuthGate> createState() => _AuthGateState();
+}
+
+class _AuthGateState extends State<AuthGate> {
+  final SessionStore _store = SessionStore();
+  ApiClient? _api;
+  MeInfo? _me;
+  bool _loading = true;
+  String? _notice;
+
+  @override
+  void initState() {
+    super.initState();
+    _restore();
+  }
+
+  Future<void> _restore() async {
+    final token = await _store.readToken();
+    if (token == null || token.isEmpty) {
+      if (mounted) setState(() => _loading = false);
+      return;
+    }
+    final api = ApiClient(token: token, onUnauthorized: _sessionEnded);
+    try {
+      final me = await api.me();
+      if (!mounted) return;
+      setState(() {
+        _api = api;
+        _me = me;
+        _loading = false;
+      });
+    } catch (_) {
+      // The stored token is no longer valid (expired, revoked or logged out).
+      await _store.clear();
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  void _sessionEnded() {
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _signedOut('Your session ended. Sign in again.');
+    });
+  }
+
+  Future<void> _signedIn(AuthSession session) async {
+    await _store.writeToken(session.token);
+    final api = ApiClient(token: session.token, onUnauthorized: _sessionEnded);
+    MeInfo me;
+    try {
+      me = await api.me();
+    } catch (_) {
+      me = MeInfo(
+        user: session.user,
+        organisation: session.organisation,
+        permissions: const [],
+      );
+    }
+    if (!mounted) return;
+    setState(() {
+      _api = api;
+      _me = me;
+      _notice = null;
+    });
+  }
+
+  Future<void> _signOut() async {
+    try {
+      await _api?.logout();
+    } catch (_) {
+      // Even if the server call fails, clear the local session.
+    }
+    await _signedOut(null);
+  }
+
+  Future<void> _signedOut(String? notice) async {
+    await _store.clear();
+    if (!mounted) return;
+    setState(() {
+      _api = null;
+      _me = null;
+      _notice = notice;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
+    final api = _api;
+    final me = _me;
+    if (api == null || me == null) {
+      return WelcomeScreen(onSignedIn: _signedIn, notice: _notice);
+    }
+    return HomeShell(
+      key: ValueKey(me.user.id),
+      api: api,
+      me: me,
+      onSignOut: _signOut,
     );
   }
 }

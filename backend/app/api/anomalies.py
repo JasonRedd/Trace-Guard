@@ -2,12 +2,15 @@
 
 GET /api/anomalies        - list with filters, highest score first
 GET /api/anomalies/{id}   - one anomaly with evidence and source event
+
+Both routes need a signed-in user and only read the caller's organisation.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..auth import AuthContext, get_auth_context
 from ..database import get_db
 from ..models import Anomaly, SecurityEvent
 from ..schemas import AnomalyDetailOut, AnomalyOut, EventOut
@@ -25,13 +28,14 @@ def list_anomalies(
     status: str = Query(default="open"),
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ) -> list[Anomaly]:
-    """Return scored anomalies, highest score first."""
+    """Return scored anomalies of the caller's organisation, highest score first."""
     if severity and severity not in SEVERITIES:
         raise HTTPException(status_code=422, detail=f"severity must be one of {sorted(SEVERITIES)}")
 
-    query = select(Anomaly)
+    query = select(Anomaly).where(Anomaly.org_id == auth.org.id)
     if severity:
         query = query.where(Anomaly.severity == severity)
     if entity_type:
@@ -46,13 +50,30 @@ def list_anomalies(
 
 
 @router.get("/anomalies/{anomaly_id}", response_model=AnomalyDetailOut)
-def get_anomaly(anomaly_id: int, db: Session = Depends(get_db)) -> AnomalyDetailOut:
+def get_anomaly(
+    anomaly_id: int,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+) -> AnomalyDetailOut:
     """Return one anomaly with its evidence and the event that triggered it."""
-    anomaly = db.get(Anomaly, anomaly_id)
+    anomaly = db.scalar(
+        select(Anomaly).where(
+            Anomaly.id == anomaly_id, Anomaly.org_id == auth.org.id
+        )
+    )
     if anomaly is None:
         raise HTTPException(status_code=404, detail="Anomaly not found")
 
-    event = db.get(SecurityEvent, anomaly.event_id) if anomaly.event_id else None
+    event = (
+        db.scalar(
+            select(SecurityEvent).where(
+                SecurityEvent.id == anomaly.event_id,
+                SecurityEvent.org_id == auth.org.id,
+            )
+        )
+        if anomaly.event_id
+        else None
+    )
     related: list[SecurityEvent] = []
 
     # Some anomalies cover a burst or a bucket. Include those events so the
@@ -63,7 +84,14 @@ def get_anomaly(anomaly_id: int, db: Session = Depends(get_db)) -> AnomalyDetail
         if event is None or event_id != event.id
     ]
     if extra_ids:
-        related = list(db.scalars(select(SecurityEvent).where(SecurityEvent.id.in_(extra_ids))))
+        related = list(
+            db.scalars(
+                select(SecurityEvent).where(
+                    SecurityEvent.org_id == auth.org.id,
+                    SecurityEvent.id.in_(extra_ids),
+                )
+            )
+        )
 
     return AnomalyDetailOut(
         anomaly=AnomalyOut.model_validate(anomaly),
