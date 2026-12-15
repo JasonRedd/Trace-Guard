@@ -1,15 +1,84 @@
 # TRACEGUARD
 
-Cybersecurity intelligence platform. Production deploy: see DEPLOY.md.
+Cybersecurity intelligence and threat-investigation platform. Collects normalized security events, learns what is normal per entity, flags deviations.
 
-## Production deploy
+Final-year project by M. Jaisun Reddy (UID 111724016032) and V. Murari (UID 111724016044).
+
+## Milestones
+
+M1 detects and explains. M2 adds proposed containment actions, analyst decisions, immutable audit. M3 learns normal relationships and flags unseen ones. M4 links findings into attack paths mapped to MITRE ATT&CK. M5 runs an approved action through a simulated executor and builds an incident report. M6 turns the demo into a real product: org sign-up, roles, hashed passwords, revocable sessions, ingest API keys, tenant isolation, Alembic on Postgres. M8 adds real-action connectors (webhook + allowlisted command), off by default.
+
+## Quick start (Docker)
+
+```bash
+docker compose up --build
+docker compose exec api python -m app.seed
+curl http://localhost:8000/api/health
+```
+
+Starts Postgres 16 and FastAPI. API runs `alembic upgrade head` then uvicorn. Seed prints the demo owner password once.
+
+## Backend without Docker
+
+```bash
+cd backend
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+export DATABASE_URL=sqlite:///./traceguard.db
+.venv/bin/alembic upgrade head
+.venv/bin/python -m app.seed
+.venv/bin/uvicorn app.main:app --reload
+```
+
+## Demo login
+
+Org `TRACEGUARD Demo` (slug `demo`), owner `owner@demo.traceguard.local`, password printed once. Three activity users (alice/Finance, bob/Engineering, carol/HR) plus srv-01 and 7 days of normal activity with 5 injected attack-like events.
+
+## Accounts and roles
+
+Session token via `Authorization: Bearer <token>`. Passwords bcrypt (cost 12). Sessions: 12h idle or 7d total. Lockout after 5 failures for 15 min (429 + Retry-After). Invites: one-time code, 72h expiry.
+
+Roles: viewer (read), analyst (+ decide, run engine), admin (+ manage users/keys/connectors), owner (+ manage org). Last owner cannot be demoted/removed.
+
+## Ingest API keys
+
+`POST /api/ingest-keys` with `{"name"}` returns the key once. Send in `X-API-Key` on `POST /api/ingest`. Revoked keys return 401. Key tracks last_seen_at, last_seen_host, events_received.
+
+## Tenant isolation
+
+Every table has org_id. Every route filters by the session's org. Other org's object returns 404.
+
+## Connectors (M8)
+
+Webhook and allowlisted command. Off by default (disabled, dry-run on, EXECUTION_DRY_RUN true). Managed from Settings -> Connectors by admins/owners. Every run is audited.
+
+## Production deploy (Piece 4)
+
+See DEPLOY.md. Short version:
 
 ```bash
 cp .env.production.example .env.production
+# edit DOMAIN, POSTGRES_PASSWORD, SECRET_KEY, CORS_ORIGINS
 make up
 docker compose -f docker-compose.prod.yml --env-file .env.production exec api python -m app.create_owner
 ```
 
-Backups: ./scripts/backup.sh ./backups 14
+Backups: `./scripts/backup.sh ./backups 14`. Restore: `./scripts/restore.sh <file>`.
 
-Full README restore: git checkout 739d0b332cc04bd0721f25fe2a69ba8f571e5b8c -- README.md
+Keep EXECUTION_DRY_RUN=true. Demo seed does not run in production; use app.create_owner.
+
+## Tests
+
+```bash
+cd backend && .venv/bin/pytest -q
+```
+
+108 tests: ingest, engine, API, approvals, footprint, paths, execution, reports, auth, roles, isolation.
+
+## Restore full README
+
+Concise version. Full 61 KB README with folder tree preserved in commit 739d0b332cc04bd0721f25fe2a69ba8f571e5b8c:
+
+```bash
+git checkout 739d0b332cc04bd0721f25fe2a69ba8f571e5b8c -- README.md
+```
