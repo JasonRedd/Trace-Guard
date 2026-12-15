@@ -67,6 +67,42 @@ Backups: `./scripts/backup.sh ./backups 14`. Restore: `./scripts/restore.sh <fil
 
 Keep EXECUTION_DRY_RUN=true. Demo seed does not run in production; use app.create_owner.
 
+## Flutter client (web + Android)
+
+Web:
+
+```bash
+cd flutter_client
+flutter pub get
+flutter build web --release --dart-define=API_BASE_URL=https://yourdomain
+```
+
+Android (debug):
+
+```bash
+cd flutter_client
+flutter build apk --debug
+```
+
+Android (release, signed):
+
+```bash
+cd flutter_client
+# 1. Create a keystore once (never commit it):
+#    keytool -genkey -v -keystore android/traceguard-release.jks \
+#      -keyalg RSA -keysize 2048 -validity 10000 -alias traceguard
+# 2. Copy android/key.properties.example to android/key.properties and fill it in.
+# 3. Build:
+flutter build apk --release --dart-define=API_BASE_URL=https://yourdomain
+flutter build appbundle --release --dart-define=API_BASE_URL=https://yourdomain
+```
+
+Application id: `com.traceguard.app` (set in `android/app/build.gradle`). App name: TRACEGUARD. Min SDK: 21. Signing values come from `android/key.properties` (never committed; template at `android/key.properties.example`).
+
+Point the app at a server with `--dart-define=API_BASE_URL=https://...`. When omitted, the app uses the page origin (web) or `http://localhost:8000` (dev).
+
+Release checklist: keep `EXECUTION_DRY_RUN=true`; bump version in `pubspec.yaml`; create the keystore; fill `key.properties`; build the appbundle; upload to Play Console.
+
 ## Tests
 
 ```bash
