@@ -4,20 +4,26 @@ An approved proposal can be run with ``POST /api/proposals/{id}/execute``.
 Execution is a separate, explicit step: approving a proposal never runs it,
 so the analyst always sees the decision before anything happens.
 
-Why the executor is simulated
------------------------------
-TRACEGUARD is a teaching and demonstration project. It has no agent on a real
-host and no credentials for a real directory or firewall. :class:`SimulatedExecutor`
-therefore returns a clear, fixed result per action type and changes nothing
-outside the database. The interface is small on purpose: a real executor would
-implement the same two methods and could be dropped in later.
+Default executor and real connectors
+------------------------------------
+Without a ``connector_id`` the request uses :class:`SimulatedExecutor`
+(``connectors/simulated.py``): it returns a clear, fixed result and changes
+nothing real. With a ``connector_id`` it uses that organisation's connector
+(``connectors/webhook.py`` or ``connectors/command.py``). A connector must
+belong to the caller's organisation (else 404), must be enabled (else 409),
+and an analyst may use it only when ``allow_analysts`` is on for it (else
+403). Every connector result is stored with the execution and the audit rows,
+including the connector id and name.
 
 Dry run
 -------
 ``config.EXECUTION_DRY_RUN`` (environment variable ``EXECUTION_DRY_RUN``,
-default ``true``) decides the mode when a request does not ask for one. A dry
-run still writes the full record and audit rows, so the analyst can see what
-the action would do.
+default ``true``) decides the mode for the simulated executor when a request
+does not ask for one. For a connector, a real request needs three opt-ins:
+``EXECUTION_DRY_RUN`` is false, the connector's own ``dry_run`` is off, and
+the request did not ask for ``dry_run: true``. In a dry run the connector
+checks the request and returns the exact request it would send or run; it
+sends and runs nothing. The full record and audit rows are still written.
 
 Run once
 --------
@@ -29,149 +35,66 @@ also records ``running``, ``succeeded`` or ``failed`` for display.
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
-
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import config
+from .auth import role_at_least
+from .connectors import (
+    ActionExecutor,
+    ActionRequest,
+    ActionResult,
+    ExecutorError,
+    build_connector,
+    connector_dry_run,
+)
+from .connectors.simulated import SimulatedExecutor
 from .models import (
     ActionExecution,
+    Connector,
     ExecutionAudit,
     ProposalAudit,
     ProposedAction,
     utcnow,
 )
 
-# Execution states.
 RUNNING = "running"
 SUCCEEDED = "succeeded"
 FAILED = "failed"
 
-
-class ExecutorError(RuntimeError):
-    """Raised by an executor when an action cannot be carried out."""
-
-
-@dataclass(frozen=True)
-class ActionResult:
-    """What one simulated action did."""
-
-    success: bool
-    message: str
-    details: dict = field(default_factory=dict)
-
-
-class ActionExecutor(ABC):
-    """Small interface for running one containment action.
-
-    ``execute`` must not raise for a normal failure: return
-    ``ActionResult(success=False, message=...)``. Raise :class:`ExecutorError`
-    (or any exception) only for an unexpected problem; the caller records that
-    as a failed execution with the error text.
-    """
-
-    name: str = "executor"
-
-    @abstractmethod
-    def execute(self, action_type: str, target: str, dry_run: bool) -> ActionResult:
-        """Run one action and return its result."""
-
-    def describe(self) -> dict:
-        """A short description for the API and the report."""
-        return {"name": self.name, "simulated": True}
-
-
-class SimulatedExecutor(ActionExecutor):
-    """The only executor in this milestone. It touches nothing real."""
-
-    name = "simulated"
-
-    def execute(self, action_type: str, target: str, dry_run: bool) -> ActionResult:
-        """Return a fixed, readable result for each supported action type."""
-        mode = "dry run" if dry_run else "simulated run"
-        handlers: dict[str, tuple[str, list[str]]] = {
-            "isolate_host": (
-                f"Host {target} isolated from the network ({mode}).",
-                [
-                    f"disable network interfaces on {target}",
-                    f"drop existing sessions on {target}",
-                    f"keep an out-of-band management channel on {target}",
-                ],
-            ),
-            "disable_user": (
-                f"User {target} disabled and active sessions revoked ({mode}).",
-                [
-                    f"set account {target} to disabled",
-                    f"revoke tokens and sessions for {target}",
-                    f"notify the owner of {target}",
-                ],
-            ),
-            "block_destination": (
-                f"Outbound traffic to {target} blocked ({mode}).",
-                [
-                    f"add a deny rule for {target} on the egress firewall",
-                    f"keep a log entry for traffic to {target}",
-                ],
-            ),
-            "kill_process": (
-                f"Process {target} stopped on the affected host ({mode}).",
-                [
-                    f"send a stop signal to {target}",
-                    f"record the image path of {target}",
-                ],
-            ),
-            "force_password_reset": (
-                f"Password reset forced for {target} ({mode}).",
-                [
-                    f"expire the password of {target}",
-                    f"require a new password at next logon for {target}",
-                ],
-            ),
-            "investigate_entity": (
-                f"Investigation opened for {target} ({mode}).",
-                [
-                    f"create a review task for {target}",
-                    f"attach the related findings to the task for {target}",
-                ],
-            ),
-        }
-        handler = handlers.get(action_type)
-        if handler is None:
-            raise ExecutorError(
-                f"The simulated executor has no handler for action type "
-                f"'{action_type}'."
-            )
-
-        message, steps = handler
-        return ActionResult(
-            success=True,
-            message=message,
-            details={
-                "executor": self.name,
-                "simulated": True,
-                "dry_run": dry_run,
-                "action_type": action_type,
-                "target": target,
-                "steps": steps,
-                "changed_real_system": False,
-            },
-        )
+__all__ = [
+    "ActionExecutor",
+    "ActionResult",
+    "ExecutorError",
+    "SimulatedExecutor",
+    "RUNNING",
+    "SUCCEEDED",
+    "FAILED",
+    "connector_dry_run",
+    "default_executor",
+    "resolve_dry_run",
+    "execution_for",
+    "execute_proposal",
+    "execution_audit",
+]
 
 
 def default_executor() -> ActionExecutor:
-    """The executor the API uses. Tests override this dependency."""
     return SimulatedExecutor()
 
 
 def resolve_dry_run(dry_run: bool | None) -> bool:
-    """The requested mode, or the configured default when none is given."""
     if dry_run is None:
         return bool(config.EXECUTION_DRY_RUN)
     return bool(dry_run)
+
+
+def _mode_label(real_connector: bool, dry_run: bool) -> str:
+    if real_connector:
+        return "dry run" if dry_run else "real run"
+    return "dry run" if dry_run else "simulated run"
 
 
 def _audit_rows(db: Session, proposal_id: int, org_id: int) -> list[ExecutionAudit]:
@@ -187,10 +110,7 @@ def _audit_rows(db: Session, proposal_id: int, org_id: int) -> list[ExecutionAud
     )
 
 
-def execution_for(
-    db: Session, proposal_id: int, org_id: int
-) -> ActionExecution | None:
-    """The stored execution of one proposal of one org, if it has run."""
+def execution_for(db, proposal_id, org_id):
     return db.scalar(
         select(ActionExecution).where(
             ActionExecution.org_id == org_id,
@@ -199,25 +119,36 @@ def execution_for(
     )
 
 
-def execute_proposal(
-    db: Session,
-    proposal_id: int,
-    actor: str,
-    org_id: int,
-    dry_run: bool | None = None,
-    executor: ActionExecutor | None = None,
-) -> tuple[ActionExecution, bool]:
-    """Run one approved proposal exactly once.
+def _org_connector(db, connector_id, org_id):
+    row = db.scalar(
+        select(Connector).where(Connector.id == connector_id, Connector.org_id == org_id)
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Connector not found")
+    return row
 
-    Returns ``(row, already_executed)``. A second request returns the stored
-    result with ``already_executed=True`` and does not call the executor.
 
-    Errors:
-      404 - no such proposal
-      409 - the proposal is not approved yet (or was rejected)
-      500 - the executor failed; the failed row is stored first
-    """
-    # Another organisation's proposal is reported as missing (404).
+def _check_connector_usable(row, actor_role):
+    if not row.enabled:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Connector '{row.name}' is disabled. Enable it before you run an "
+                "action with it."
+            ),
+        )
+    if not role_at_least(actor_role, "admin") and not row.allow_analysts:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"Your role '{actor_role}' is not allowed to run actions through "
+                f"connector '{row.name}'. Ask an owner or admin to allow analysts "
+                "on this connector."
+            ),
+        )
+
+
+def execute_proposal(db, proposal_id, actor, org_id, dry_run=None, executor=None, connector_id=None, actor_role="owner"):
     proposal = db.scalar(
         select(ProposedAction).where(
             ProposedAction.id == proposal_id, ProposedAction.org_id == org_id
@@ -239,27 +170,44 @@ def execute_proposal(
             ),
         )
 
-    executor = executor or SimulatedExecutor()
-    mode = resolve_dry_run(dry_run)
+    connector_row = None
+    if connector_id is not None:
+        connector_row = _org_connector(db, connector_id, org_id)
+        _check_connector_usable(connector_row, actor_role)
+        executor = None
+        mode = connector_dry_run(connector_row, dry_run)
+    else:
+        executor = executor or SimulatedExecutor()
+        mode = resolve_dry_run(dry_run)
+
+    real_connector = connector_row is not None
+    label = _mode_label(real_connector, mode)
+    executor_name = connector_row.name if connector_row is not None else executor.name
     started = utcnow()
     row = ActionExecution(
         org_id=org_id,
         proposal_id=proposal_id,
         action_type=proposal.action_type,
         target=proposal.target,
+        connector_id=connector_row.id if connector_row is not None else None,
+        connector_name=connector_row.name if connector_row is not None else None,
+        connector_type=connector_row.type if connector_row is not None else None,
         approved_by=proposal.decided_by,
         executed_by=actor,
         dry_run=mode,
         status=RUNNING,
         success=False,
         message="",
-        details={"executor": executor.name, "dry_run": mode},
+        details={
+            "executor": executor_name,
+            "connector": connector_row.name if connector_row is not None else None,
+            "connector_type": connector_row.type if connector_row is not None else "simulated",
+            "dry_run": mode,
+        },
         started_at=started,
     )
 
     try:
-        # The unique constraint on proposal_id is the second guard, for two
-        # requests that arrive at the same time.
         with db.begin_nested():
             db.add(row)
             db.flush()
@@ -269,6 +217,7 @@ def execute_proposal(
             raise
         return existing, True
 
+    through = f" through connector '{connector_row.name}'" if connector_row is not None else ""
     db.add(
         ExecutionAudit(
             org_id=org_id,
@@ -276,20 +225,36 @@ def execute_proposal(
             proposal_id=proposal_id,
             action_type=row.action_type,
             target=row.target,
+            connector_id=row.connector_id,
+            connector_name=row.connector_name,
             event="started",
             actor=actor,
             approved_by=row.approved_by,
             dry_run=mode,
             success=None,
-            message=f"Execution started by {actor} ({'dry run' if mode else 'simulated run'}).",
+            message=f"Execution started by {actor} ({label}{through}).",
+            error=None,
             created_at=started,
         )
     )
 
-    error: str | None = None
+    error = None
     try:
-        result = executor.execute(proposal.action_type, proposal.target, mode)
-    except Exception as exc:  # noqa: BLE001 - every failure must be recorded
+        if connector_row is not None:
+            connector = build_connector(connector_row)
+            action_request = ActionRequest(
+                action_type=proposal.action_type,
+                target=proposal.target,
+                proposal_id=proposal.id,
+                anomaly_id=proposal.anomaly_id,
+                org_id=org_id,
+                actor=actor,
+                approved_by=proposal.decided_by,
+            )
+            result = connector.run(action_request, mode)
+        else:
+            result = executor.execute(proposal.action_type, proposal.target, mode)
+    except Exception as exc:
         error = str(exc) or exc.__class__.__name__
         result = ActionResult(success=False, message=error, details={"error": error})
 
@@ -300,10 +265,19 @@ def execute_proposal(
     row.message = result.message
     row.details = {
         **(result.details or {}),
-        "executor": executor.name,
+        "executor": executor_name,
+        "connector": connector_row.name if connector_row is not None else None,
+        "connector_type": connector_row.type if connector_row is not None else "simulated",
         "dry_run": mode,
+        "real": real_connector and not mode,
+        "result_status": result.status,
+        "done": list(result.done),
+        "request": result.request,
+        "response": result.response,
+        "error": result.error,
+        "duration_ms": result.duration_ms,
     }
-    row.error = None if row.success else (error or result.message)
+    row.error = None if row.success else (error or result.error or result.message)
 
     db.add(
         ExecutionAudit(
@@ -312,12 +286,15 @@ def execute_proposal(
             proposal_id=proposal_id,
             action_type=row.action_type,
             target=row.target,
+            connector_id=row.connector_id,
+            connector_name=row.connector_name,
             event=SUCCEEDED if row.success else FAILED,
             actor=actor,
             approved_by=row.approved_by,
             dry_run=mode,
             success=row.success,
             message=row.message,
+            error=row.error,
             created_at=finished,
         )
     )
@@ -328,9 +305,8 @@ def execute_proposal(
     proposal.execution_at = finished
 
     if row.success:
-        # The proposal moves to 'executed' with its own audit row, so the
-        # decision trail stays complete.
         proposal.status = "executed"
+        note_through = f" through connector '{connector_row.name}'" if connector_row is not None else ""
         db.add(
             ProposalAudit(
                 org_id=org_id,
@@ -338,10 +314,7 @@ def execute_proposal(
                 from_status="approved",
                 to_status="executed",
                 actor=actor,
-                note=(
-                    f"Executed by {actor} ({'dry run' if mode else 'simulated run'}): "
-                    f"{row.message}"
-                ),
+                note=f"Executed by {actor} ({label}{note_through}): {row.message}",
                 created_at=finished,
             )
         )
@@ -359,6 +332,5 @@ def execute_proposal(
     return row, False
 
 
-def execution_audit(db: Session, proposal_id: int, org_id: int) -> list[ExecutionAudit]:
-    """The immutable audit rows of one proposal's execution."""
+def execution_audit(db, proposal_id, org_id):
     return _audit_rows(db, proposal_id, org_id)
