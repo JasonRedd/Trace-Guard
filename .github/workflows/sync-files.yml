@@ -17,6 +17,7 @@ jobs:
           channel: stable
       - name: Generate icons and splash
         run: |
+          mkdir -p flutter_client/assets
           python3 gen_icons.py flutter_client/assets
           cd flutter_client
           flutter pub get
