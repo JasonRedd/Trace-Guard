@@ -50,7 +50,7 @@ class _TeamScreenState extends State<TeamScreen> {
           title: Text('Change role for ${user.email}'),
           content: StatefulBuilder(
             builder: (context, setState) => DropdownButtonFormField<String>(
-              value: selected,
+              initialValue: selected,
               items: [for (final r in roles) DropdownMenuItem(value: r, child: Text(r))],
               onChanged: (v) => setState(() => selected = v ?? selected),
             ),
@@ -258,23 +258,40 @@ class _UserTile extends StatelessWidget {
     final canRemove = !isMe && !(user.role == 'owner' && !isOwner);
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
-      child: ListTile(
-        leading: CircleAvatar(child: Text(user.email.isEmpty ? '?' : user.email[0].toUpperCase())),
-        title: Text(user.email),
-        subtitle: Text(
-          [if (user.fullName.isNotEmpty) user.fullName, 'Role: ${user.role}', if (isMe) 'you'].join(' · '),
-        ),
-        trailing: Wrap(
-          spacing: 4,
-          children: [
-            if (canChangeRole)
-              TextButton(onPressed: onChangeRole, child: const Text('Role')),
-            if (onResend != null)
-              TextButton(onPressed: onResend, child: const Text('Resend')),
-            if (canRemove)
-              TextButton(onPressed: onRemove, child: const Text('Remove')),
-          ],
-        ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ListTile(
+            leading: CircleAvatar(
+              child: Text(user.email.isEmpty ? '?' : user.email[0].toUpperCase()),
+            ),
+            title: Text(user.email, overflow: TextOverflow.ellipsis),
+            subtitle: Text(
+              [
+                if (user.fullName.isNotEmpty) user.fullName,
+                'Role: ${user.role}',
+                if (isMe) 'you',
+              ].join(' · '),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (canChangeRole || onResend != null || canRemove)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 4,
+                children: [
+                  if (canChangeRole)
+                    TextButton(onPressed: onChangeRole, child: const Text('Role')),
+                  if (onResend != null)
+                    TextButton(onPressed: onResend, child: const Text('Resend')),
+                  if (canRemove)
+                    TextButton(onPressed: onRemove, child: const Text('Remove')),
+                ],
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -356,7 +373,7 @@ class _AddUserDialogState extends State<_AddUserDialog> {
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
-              value: _role,
+              initialValue: _role,
               decoration: const InputDecoration(labelText: 'Role', border: OutlineInputBorder()),
               items: [for (final role in roles) DropdownMenuItem(value: role, child: Text(role))],
               onChanged: _busy ? null : (value) => setState(() => _role = value ?? 'viewer'),

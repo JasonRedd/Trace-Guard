@@ -336,8 +336,13 @@ class KeySetupDialog extends StatelessWidget {
       children: [
         Row(
           children: [
-            Text(title, style: theme.textTheme.titleSmall),
-            const Spacer(),
+            Expanded(
+              child: Text(
+                title,
+                style: theme.textTheme.titleSmall,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
             TextButton.icon(
               onPressed: () => _copy(context, commands, '$title commands'),
               icon: const Icon(Icons.copy, size: 16),

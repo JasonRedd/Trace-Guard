@@ -83,6 +83,7 @@ class ProposedAction {
   final String? note;
   final DateTime createdAt;
 
+  /// Null until the action has run. Then running, succeeded or failed.
   final String? executionStatus;
   final String? executionMessage;
   final bool? executionDryRun;
@@ -113,6 +114,7 @@ class ProposedAction {
     );
   }
 
+  /// Short execution label for the queue: not run, dry run, done, failed.
   String get executionLabel {
     final state = executionStatus;
     if (state == null) return 'Not run';
@@ -122,6 +124,7 @@ class ProposedAction {
     return 'Done';
   }
 
+  /// Human-readable label for the action type.
   String get title => switch (actionType) {
         'disable_user' => 'Disable user',
         'force_password_reset' => 'Force password reset',
@@ -242,6 +245,7 @@ class FootprintEdge {
     );
   }
 
+  /// Human-readable label for the edge kind.
   String get kindLabel => switch (edgeKind) {
         'login_to_host' => 'Login pair',
         'host_to_destination' => 'Destination',

@@ -1,4 +1,9 @@
 /// Connectors screen: owners and admins manage real-action connectors.
+///
+/// A connector turns an approved proposal into a real action: a webhook POST
+/// or one allowlisted local command. Everything stays off by default: a new
+/// connector is disabled and in dry-run mode, and `EXECUTION_DRY_RUN` must
+/// also be false before anything real is sent.
 library;
 
 import 'dart:convert';
@@ -329,6 +334,7 @@ class _CreateConnectorDialogState extends State<_CreateConnectorDialog> {
   final _name = TextEditingController();
   String _type = 'webhook';
 
+  // Webhook fields.
   final _url = TextEditingController();
   String _method = 'POST';
   final _timeout = TextEditingController(text: '5');
@@ -336,6 +342,7 @@ class _CreateConnectorDialogState extends State<_CreateConnectorDialog> {
   final _secretHeaders = TextEditingController(text: '{}');
   final _body = TextEditingController();
 
+  // Command fields.
   String _template = 'echo';
   final _cmdTimeout = TextEditingController(text: '10');
 

@@ -16,7 +16,8 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^4.0.0
-  flutter_launcher_icons: ^0.13.1
+  flutter_launcher_icons: ^0.14.4
+  flutter_native_splash: ^2.4.6
 
 flutter:
   uses-material-design: true
@@ -29,6 +30,18 @@ flutter_launcher_icons:
   ios: false
   web:
     generate: true
+    background_color: "#1a1a1d"
+    theme_color: "#1a1a1d"
   image_path: "assets/icon.png"
-  adaptive_icon_background: "#1A2340"
+  adaptive_icon_background: "#1a1a1d"
   adaptive_icon_foreground: "assets/icon_foreground.png"
+
+flutter_native_splash:
+  color: "#1a1a1d"
+  image: assets/icon_foreground.png
+  android: true
+  ios: false
+  web: true
+  android_12:
+    color: "#1a1a1d"
+    image: assets/icon_foreground.png

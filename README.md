@@ -97,9 +97,17 @@ flutter build apk --release --dart-define=API_BASE_URL=https://yourdomain
 flutter build appbundle --release --dart-define=API_BASE_URL=https://yourdomain
 ```
 
-Application id: `com.traceguard.app` (set in `android/app/build.gradle`). App name: TRACEGUARD. Min SDK: 21. Signing values come from `android/key.properties` (never committed; template at `android/key.properties.example`).
+Application id: `com.traceguard.app` (set in `android/app/build.gradle`). App name: TRACEGUARD. Min SDK follows the Flutter default (`flutter.minSdkVersion`). Signing values come from `android/key.properties` (never committed; template at `android/key.properties.example`).
 
 Point the app at a server with `--dart-define=API_BASE_URL=https://...`. When omitted, the app uses the page origin (web) or `http://localhost:8000` (dev).
+
+Icons and splash: source images are `flutter_client/assets/icon.png` (1024x1024) and `flutter_client/assets/icon_foreground.png` (transparent, inside the adaptive safe area). Regenerate Android/web icons and splash after editing them:
+
+```bash
+cd flutter_client
+dart run flutter_launcher_icons
+dart run flutter_native_splash:create
+```
 
 Release checklist: keep `EXECUTION_DRY_RUN=true`; bump version in `pubspec.yaml`; create the keystore; fill `key.properties`; build the appbundle; upload to Play Console.
 

@@ -210,6 +210,25 @@ class ApiClient {
     return CreatedIngestKey.fromJson(body as Map<String, dynamic>);
   }
 
+  /// True when the organisation already has events or findings.
+  ///
+  /// Onboarding checks this so a user with existing data never sees the
+  /// first-run flow.
+  Future<bool> organisationHasData() async {
+    try {
+      final anomalies = await fetchAnomalies();
+      if (anomalies.isNotEmpty) return true;
+    } catch (_) {
+      // Fall through and check the ingest keys.
+    }
+    try {
+      final keys = await fetchIngestKeys();
+      return keys.any((key) => key.eventsReceived > 0);
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Revoke an ingest key. It stops working at once.
   Future<IngestKey> revokeIngestKey(int keyId) async {
     final body =

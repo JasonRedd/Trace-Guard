@@ -1,5 +1,6 @@
-# Copy to key.properties and fill in. Never commit key.properties or the keystore.
-storePassword=YOUR_STORE_PASSWORD
-keyPassword=YOUR_KEY_PASSWORD
+# Copy this file to key.properties (same folder) and fill in real values.
+# Never commit key.properties or any .jks/.keystore file.
+storePassword=your-keystore-password
+keyPassword=your-key-password
 keyAlias=traceguard
-storeFile=traceguard-release.jks
+storeFile=../traceguard-release.jks
